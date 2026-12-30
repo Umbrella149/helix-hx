@@ -13,6 +13,11 @@ use std::{
 use tempfile::TempPath;
 use tree_house::tree_sitter::Grammar;
 
+mod embedded {
+    include!(concat!(env!("OUT_DIR"), "/embedded_grammars.rs"));
+    include!(concat!(env!("OUT_DIR"), "/embedded_queries.rs"));
+}
+
 #[cfg(target_os = "macos")]
 const DYLIB_EXTENSION: &str = "dylib";
 
@@ -75,6 +80,23 @@ pub fn get_language(name: &str) -> Result<Option<Grammar>> {
     // A name with path components would load a library from outside the runtime directories.
     if Path::new(name).file_name() != Some(name.as_ref()) {
         bail!("invalid grammar name {name:?}");
+    }
+
+    // Prefer statically embedded grammars for self-contained single-binary operation.
+    if let Some(grammar_fn) = embedded::get_embedded_grammar_fn(name) {
+        const _: () = assert!(
+            std::mem::size_of::<Grammar>() == std::mem::size_of::<std::ptr::NonNull<std::ffi::c_void>>()
+        );
+        let raw_ptr = unsafe { grammar_fn() };
+        let Some(nn_ptr) = std::ptr::NonNull::new(raw_ptr as *mut std::ffi::c_void) else {
+            bail!("embedded grammar {name:?} returned null pointer");
+        };
+        let grammar: Grammar = unsafe { std::mem::transmute(nn_ptr) };
+        let version = grammar.abi_version();
+        if !(13..=15).contains(&version) {
+            bail!("embedded grammar {name:?} has incompatible ABI version {version}");
+        }
+        return Ok(Some(grammar));
     }
 
     let mut rel_library_path = PathBuf::new().join("grammars").join(name);
@@ -756,8 +778,14 @@ fn mtime(path: &Path) -> Result<SystemTime> {
 }
 
 /// Gives the contents of a file from a language's `runtime/queries/<lang>`
-/// directory
+/// directory, falling back to the queries statically embedded in the binary.
 pub fn load_runtime_file(language: &str, filename: &str) -> Result<String, std::io::Error> {
     let path = crate::runtime_file(PathBuf::new().join("queries").join(language).join(filename));
-    std::fs::read_to_string(path)
+    if path.exists() {
+        std::fs::read_to_string(path)
+    } else if let Some(contents) = embedded::get_embedded_query(language, filename) {
+        Ok(contents.to_owned())
+    } else {
+        std::fs::read_to_string(path)
+    }
 }

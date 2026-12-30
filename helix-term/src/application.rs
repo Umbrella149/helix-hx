@@ -310,6 +310,7 @@ impl Application {
     {
         loop {
             if self.editor.should_close() {
+                let _ = crate::commands::session::save_session(&self.editor);
                 return false;
             }
 

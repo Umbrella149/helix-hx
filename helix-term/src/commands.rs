@@ -1,7 +1,9 @@
 pub(crate) mod dap;
 pub(crate) mod lsp;
+pub(crate) mod session;
 pub(crate) mod syntax;
 pub(crate) mod typed;
+pub(crate) mod vim;
 
 pub use dap::*;
 use futures_util::FutureExt;
@@ -12,12 +14,14 @@ use helix_stdx::{
 };
 use helix_vcs::{FileChange, Hunk};
 pub use lsp::*;
+pub use session::*;
 pub use syntax::*;
 use tui::{
     text::{Span, Spans},
     widgets::Cell,
 };
 pub use typed::*;
+pub use vim::*;
 
 use helix_core::{
     char_idx_at_visual_offset,
@@ -618,6 +622,48 @@ impl MappableCommand {
         goto_prev_tabstop, "Goto next snippet placeholder",
         rotate_selections_first, "Make the first selection your primary one",
         rotate_selections_last, "Make the last selection your primary one",
+        vim_operator_delete, "Vim delete operator (d + motion/text-object, dd)",
+        vim_operator_change, "Vim change operator (c + motion/text-object, cc)",
+        vim_operator_yank, "Vim yank operator (y + motion/text-object, yy)",
+        vim_operator_indent, "Vim indent operator (> + motion/text-object, >>)",
+        vim_operator_unindent, "Vim unindent operator (< + motion/text-object, <<)",
+        vim_operator_format, "Vim format operator (= + motion/text-object)",
+        vim_operator_comment, "Vim comment operator (gc + motion/text-object, gcc)",
+        vim_move_next_word_start, "Vim move to start of next word",
+        vim_move_prev_word_start, "Vim move to start of previous word",
+        vim_move_next_word_end, "Vim move to end of next word",
+        vim_move_next_long_word_start, "Vim move to start of next WORD",
+        vim_move_prev_long_word_start, "Vim move to start of previous WORD",
+        vim_move_next_long_word_end, "Vim move to end of next WORD",
+        vim_goto_line_or_eof, "Vim goto line or end of file",
+        vim_goto_line_or_sof, "Vim goto line or start of file",
+        vim_delete_char, "Vim delete character under cursor (x)",
+        vim_delete_char_before, "Vim delete character before cursor (X)",
+        vim_substitute_char, "Vim substitute character under cursor (s)",
+        vim_change_line, "Vim change entire line (S)",
+        vim_delete_to_line_end, "Vim delete to end of line (D)",
+        vim_change_to_line_end, "Vim change to end of line (C)",
+        vim_yank_to_line_end, "Vim yank to end of line (Y)",
+        vim_visual_line_mode, "Vim enter visual line mode (V)",
+        vim_exit_visual_mode, "Vim exit visual mode",
+        vim_visual_delete, "Vim delete visual selection",
+        vim_visual_yank, "Vim yank visual selection",
+        vim_visual_indent, "Vim indent visual selection",
+        vim_visual_unindent, "Vim unindent visual selection",
+        vim_visual_comment, "Vim toggle comment on visual selection",
+        vim_exit_insert_mode, "Vim exit insert mode (moves cursor left like Vim)",
+        vim_save_file, "Save current file",
+        vim_format_doc, "Format current document",
+        vim_buffer_close, "Close current buffer without collapsing splits",
+        vim_buffer_close_force, "Force close current buffer without collapsing splits",
+        vim_buffer_close_others, "Close all other unmodified buffers",
+        session_save_cmd, "Save current workspace session",
+        session_restore_cmd, "Restore current workspace session",
+        session_restore_last_cmd, "Restore last saved session",
+        toggle_file_tree, "Toggle left sidebar file tree",
+        focus_file_tree, "Open and focus left sidebar file tree",
+        toggle_terminal_float, "Toggle floating built-in terminal",
+        toggle_terminal_bottom, "Toggle bottom split built-in terminal",
     );
 }
 
@@ -7224,6 +7270,44 @@ fn jump_to_word(cx: &mut Context, behaviour: Movement) {
         }
     }
     jump_to_label(cx, words, behaviour)
+}
+
+fn toggle_file_tree(cx: &mut Context) {
+    let active_file = doc!(cx.editor).path().map(|p| p.to_path_buf());
+    cx.callback.push(Box::new(move |compositor, _ctx| {
+        if let Some(editor_view) = compositor.find::<ui::EditorView>() {
+            editor_view.file_tree.toggle(active_file.as_deref());
+        }
+    }));
+}
+
+fn focus_file_tree(cx: &mut Context) {
+    let active_file = doc!(cx.editor).path().map(|p| p.to_path_buf());
+    cx.callback.push(Box::new(move |compositor, _ctx| {
+        if let Some(editor_view) = compositor.find::<ui::EditorView>() {
+            editor_view.file_tree.focus_or_open(active_file.as_deref());
+        }
+    }));
+}
+
+fn toggle_terminal_float(cx: &mut Context) {
+    cx.callback.push(Box::new(|compositor, ctx| {
+        if let Some(editor_view) = compositor.find::<ui::EditorView>() {
+            editor_view
+                .terminal
+                .toggle(ui::TerminalLayout::Float, ctx.editor);
+        }
+    }));
+}
+
+fn toggle_terminal_bottom(cx: &mut Context) {
+    cx.callback.push(Box::new(|compositor, ctx| {
+        if let Some(editor_view) = compositor.find::<ui::EditorView>() {
+            editor_view
+                .terminal
+                .toggle(ui::TerminalLayout::Bottom, ctx.editor);
+        }
+    }));
 }
 
 fn lsp_or_syntax_symbol_picker(cx: &mut Context) {

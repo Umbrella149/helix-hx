@@ -610,6 +610,28 @@ fn new_file(cx: &mut compositor::Context, _args: Args, event: PromptEvent) -> an
     Ok(())
 }
 
+pub(super) fn write_current_doc(cx: &mut compositor::Context) -> anyhow::Result<()> {
+    write_impl(
+        cx,
+        None,
+        WriteOptions {
+            force: false,
+            auto_format: true,
+            code_actions: true,
+        },
+    )
+}
+
+pub(super) fn format_current_doc(cx: &mut compositor::Context) -> anyhow::Result<()> {
+    let (view, doc) = current_ref!(cx.editor);
+    let format = doc.format(cx.editor).context(
+        "A formatter isn't available, and no language server provides formatting capabilities",
+    )?;
+    let callback = make_format_callback(doc.id(), doc.version(), view.id, format, None);
+    cx.jobs.callback(callback);
+    Ok(())
+}
+
 fn format(cx: &mut compositor::Context, _args: Args, event: PromptEvent) -> anyhow::Result<()> {
     if event != PromptEvent::Validate {
         return Ok(());

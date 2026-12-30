@@ -1,7 +1,13 @@
 # Language support configuration.
 # See the languages documentation: https://docs.helix-editor.com/master/languages.html
 
-use-grammars = { except = [ "wren", "gemini" ] }
+use-grammars = { only = [
+  "rust", "c", "cpp", "zig",
+  "python", "typescript", "tsx", "javascript", "html", "css", "bash",
+  "markdown", "markdown_inline",
+  "json", "toml", "yaml", "dockerfile", "make", "diff", "regex",
+  "gitcommit", "git-rebase", "comment", "jsdoc"
+] }
 
 [language-server]
 

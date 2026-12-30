@@ -49,7 +49,7 @@ where
 impl Default for Config {
     fn default() -> Config {
         Config {
-            theme: None,
+            theme: Some(theme::Config::Constant("catppuccin_mocha".into())),
             keys: keymap::default(),
             editor: helix_view::editor::Config::default(),
         }
@@ -107,7 +107,9 @@ impl Config {
                 };
 
                 Config {
-                    theme: local.theme.or(global.theme),
+                    theme: local.theme.or(global.theme).or_else(|| {
+                        Some(theme::Config::Constant("catppuccin_mocha".into()))
+                    }),
                     keys,
                     editor,
                 }
@@ -123,7 +125,9 @@ impl Config {
                     merge_keys(&mut keys, keymap);
                 }
                 Config {
-                    theme: config.theme,
+                    theme: config.theme.or_else(|| {
+                        Some(theme::Config::Constant("catppuccin_mocha".into()))
+                    }),
                     keys,
                     editor: config.editor.map_or_else(
                         || Ok(helix_view::editor::Config::default()),

@@ -86,14 +86,18 @@ impl Registers {
                 // store values first in case clipboard write fails
                 values.reverse();
                 self.inner.insert(name, values);
-                self.clipboard_provider.load().set_contents(
+                if let Err(err) = self.clipboard_provider.load().set_contents(
                     &contents,
                     match name {
                         '+' => ClipboardType::Clipboard,
                         '*' => ClipboardType::Selection,
                         _ => unreachable!(),
                     },
-                )?;
+                ) {
+                    // Fall back gracefully to the in-memory register (already stored above)
+                    // when no desktop clipboard provider is available (e.g. headless/SSH).
+                    log::debug!("Clipboard write unavailable, using internal register: {err}");
+                }
                 Ok(())
             }
             _ => {

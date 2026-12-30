@@ -1,13 +1,6 @@
-use helix_loader::grammar::{build_grammars, fetch_grammars};
-
-const STRICT: bool = true;
-
 fn main() {
-    if std::env::var("HELIX_DISABLE_AUTO_GRAMMAR_BUILD").is_err() {
-        fetch_grammars(STRICT).expect("Failed to fetch tree-sitter grammars");
-        build_grammars(Some(std::env::var("TARGET").unwrap()), STRICT)
-            .expect("Failed to compile tree-sitter grammars");
-    }
+    // Selected Tree-sitter grammars are statically compiled and embedded in helix-loader.
+    // Skip dynamic .so grammar fetch/build during normal cargo builds.
 
     #[cfg(windows)]
     windows_rc::link_icon_in_windows_exe("../contrib/helix-256p.ico");

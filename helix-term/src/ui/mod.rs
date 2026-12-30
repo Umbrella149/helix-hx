@@ -1,6 +1,7 @@
 mod completion;
 mod document;
 pub(crate) mod editor;
+pub mod file_tree;
 mod info;
 pub mod lsp;
 mod markdown;
@@ -12,6 +13,7 @@ pub mod prompt;
 mod select;
 mod spinner;
 mod statusline;
+pub mod terminal;
 mod text;
 mod text_decorations;
 
@@ -20,6 +22,8 @@ use crate::filter_picker_entry;
 use crate::job::{self, Callback};
 pub use completion::Completion;
 pub use editor::EditorView;
+pub use file_tree::FileTree;
+pub use terminal::{EmbeddedTerminal, TerminalLayout};
 use helix_stdx::rope;
 use helix_view::theme::Style;
 pub use markdown::Markdown;

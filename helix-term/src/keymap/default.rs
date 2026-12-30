@@ -5,39 +5,87 @@ use super::{KeyTrie, Mode};
 use helix_core::hashmap;
 
 pub fn default() -> HashMap<Mode, KeyTrie> {
-    let normal = keymap!({ "Normal mode"
+    let normal = keymap!({ "Normal mode (Vim)"
         "h" | "left" => move_char_left,
         "j" | "down" => move_visual_line_down,
         "k" | "up" => move_visual_line_up,
         "l" | "right" => move_char_right,
+
+        "w" => vim_move_next_word_start,
+        "b" => vim_move_prev_word_start,
+        "e" => vim_move_next_word_end,
+        "W" => vim_move_next_long_word_start,
+        "B" => vim_move_prev_long_word_start,
+        "E" => vim_move_next_long_word_end,
+
+        "0" | "home" => goto_line_start,
+        "^" => goto_first_nonwhitespace,
+        "$" | "end" => goto_line_end,
+        "%" => match_brackets,
+        "G" => vim_goto_line_or_eof,
 
         "t" => find_till_char,
         "f" => find_next_char,
         "T" => till_prev_char,
         "F" => find_prev_char,
         "r" => replace,
-        "R" => replace_with_yanked,
-        "A-." =>  repeat_last_motion,
-
         "~" => switch_case,
-        "`" => switch_to_lowercase,
-        "A-`" => switch_to_uppercase,
-
-        "home" => goto_line_start,
-        "end" => goto_line_end,
-
-        "w" => move_next_word_start,
-        "b" => move_prev_word_start,
-        "e" => move_next_word_end,
-
-        "W" => move_next_long_word_start,
-        "B" => move_prev_long_word_start,
-        "E" => move_next_long_word_end,
 
         "v" => select_mode,
-        "G" => goto_line,
-        "g" => { "Goto"
-            "g" => goto_file_start,
+        "V" => vim_visual_line_mode,
+
+        "d" => vim_operator_delete,
+        "c" => vim_operator_change,
+        "y" => vim_operator_yank,
+        ">" => vim_operator_indent,
+        "<" => vim_operator_unindent,
+        "=" => vim_operator_format,
+
+        "x" => vim_delete_char,
+        "X" => vim_delete_char_before,
+        "D" => vim_delete_to_line_end,
+        "C" => vim_change_to_line_end,
+        "Y" => vim_yank_to_line_end,
+        "s" => vim_substitute_char,
+        "S" => vim_change_line,
+
+        "i" => insert_mode,
+        "I" => insert_at_line_start,
+        "a" => append_mode,
+        "A" => insert_at_line_end,
+        "o" => open_below,
+        "O" => open_above,
+
+        "u" => undo,
+        "C-r" | "U" => redo,
+        "p" => paste_after,
+        "P" => paste_before,
+        "J" => join_selections,
+        "K" => hover,
+
+        "H" => goto_previous_buffer,
+        "L" => goto_next_buffer,
+
+        "/" => search,
+        "?" => rsearch,
+        "n" => search_next,
+        "N" => search_prev,
+        "*" => search_selection_detect_word_boundaries,
+
+        ":" => command_mode,
+        "esc" => collapse_selection,
+
+        // Multi-cursor power (preserved on Alt keys)
+        "A-c" => copy_selection_on_next_line,
+        "A-C" => copy_selection_on_prev_line,
+        "A-s" => split_selection_on_newline,
+        "A-," => keep_primary_selection,
+        "A-o" | "A-up" => expand_selection,
+        "A-i" | "A-down" => shrink_selection,
+
+        "g" => { "Goto / Vim g"
+            "g" => vim_goto_line_or_sof,
+            "c" => vim_operator_comment,
             "|" => goto_column,
             "e" => goto_last_line,
             "f" => goto_file,
@@ -49,66 +97,16 @@ pub fn default() -> HashMap<Mode, KeyTrie> {
             "y" => goto_type_definition,
             "r" => goto_reference,
             "i" => goto_implementation,
-            "t" => goto_window_top,
-            "c" => goto_window_center,
-            "b" => goto_window_bottom,
+            "t" => goto_next_buffer,
+            "T" => goto_previous_buffer,
             "a" => goto_last_accessed_file,
             "m" => goto_last_modified_file,
-            "n" => goto_next_buffer,
-            "p" => goto_previous_buffer,
-            "k" => move_line_up,
-            "j" => move_line_down,
             "." => goto_last_modification,
             "w" => goto_word,
         },
-        ":" => command_mode,
 
-        "i" => insert_mode,
-        "I" => insert_at_line_start,
-        "a" => append_mode,
-        "A" => insert_at_line_end,
-        "o" => open_below,
-        "O" => open_above,
-
-        "d" => delete_selection,
-        "A-d" => delete_selection_noyank,
-        "c" => change_selection,
-        "A-c" => change_selection_noyank,
-
-        "C" => copy_selection_on_next_line,
-        "A-C" => copy_selection_on_prev_line,
-
-
-        "s" => select_regex,
-        "A-s" => split_selection_on_newline,
-        "A-minus" => merge_selections,
-        "A-_" => merge_consecutive_selections,
-        "S" => split_selection,
-        ";" => collapse_selection,
-        "A-;" => flip_selections,
-        "A-o" | "A-up" => expand_selection,
-        "A-i" | "A-down" => shrink_selection,
-        "A-I" | "A-S-down" => select_all_children,
-        "A-p" | "A-left" => select_prev_sibling,
-        "A-n" | "A-right" => select_next_sibling,
-        "A-e" => move_parent_node_end,
-        "A-b" => move_parent_node_start,
-        "A-a" => select_all_siblings,
-
-        "%" => select_all,
-        "x" => extend_line_below,
-        "X" => extend_to_line_bounds,
-        "A-x" => shrink_to_line_bounds,
-
-        "m" => { "Match"
-            "m" => match_brackets,
-            "s" => surround_add,
-            "r" => surround_replace,
-            "d" => surround_delete,
-            "a" => select_textobject_around,
-            "i" => select_textobject_inner,
-        },
-        "[" => { "Left bracket"
+        "[" => { "Prev"
+            "b" => goto_previous_buffer,
             "d" => goto_prev_diag,
             "D" => goto_first_diag,
             "g" => goto_prev_change,
@@ -117,13 +115,11 @@ pub fn default() -> HashMap<Mode, KeyTrie> {
             "t" => goto_prev_class,
             "a" => goto_prev_parameter,
             "c" => goto_prev_comment,
-            "e" => goto_prev_entry,
-            "T" => goto_prev_test,
             "p" => goto_prev_paragraph,
-            "x" => goto_prev_xml_element,
             "space" => add_newline_above,
         },
-        "]" => { "Right bracket"
+        "]" => { "Next"
+            "b" => goto_next_buffer,
             "d" => goto_next_diag,
             "D" => goto_last_diag,
             "g" => goto_next_change,
@@ -132,63 +128,41 @@ pub fn default() -> HashMap<Mode, KeyTrie> {
             "t" => goto_next_class,
             "a" => goto_next_parameter,
             "c" => goto_next_comment,
-            "e" => goto_next_entry,
-            "T" => goto_next_test,
             "p" => goto_next_paragraph,
-            "x" => goto_next_xml_element,
             "space" => add_newline_below,
         },
 
-        "/" => search,
-        "?" => rsearch,
-        "n" => search_next,
-        "N" => search_prev,
-        "*" => search_selection_detect_word_boundaries,
-        "A-*" => search_selection,
+        "m" => { "Match / Surround"
+            "m" => match_brackets,
+            "s" => surround_add,
+            "r" => surround_replace,
+            "d" => surround_delete,
+            "a" => select_textobject_around,
+            "i" => select_textobject_inner,
+        },
 
-        "u" => undo,
-        "U" => redo,
-        "A-u" => earlier,
-        "A-U" => later,
+        "z" => { "View"
+            "z" | "c" => align_view_center,
+            "t" => align_view_top,
+            "b" => align_view_bottom,
+            "m" => align_view_middle,
+            "k" | "up" => scroll_up,
+            "j" | "down" => scroll_down,
+        },
 
-        "y" => yank,
-        // yank_all
-        "p" => paste_after,
-        // paste_all
-        "P" => paste_before,
-
-        "Q" => record_macro,
-        "q" => replay_macro,
-
-        ">" => indent,
-        "<" => unindent,
-        "=" => format_selections,
-        "J" => join_selections,
-        "A-J" => join_selections_space,
-        "K" => keep_selections,
-        "A-K" => remove_selections,
-
-        "," => keep_primary_selection,
-        "A-," => remove_primary_selection,
-
-        // "q" => record_macro,
-        // "Q" => replay_macro,
-
-        "&" => align_selections,
-        "_" => trim_selections,
-
-        "(" => rotate_selections_backward,
-        ")" => rotate_selections_forward,
-        "A-(" => rotate_selection_contents_backward,
-        "A-)" => rotate_selection_contents_forward,
-
-        "A-:" => ensure_selections_forward,
-
-        "esc" => normal_mode,
+        // LazyVim window navigation & scrolling
+        "C-h" => jump_view_left,
+        "C-j" => jump_view_down,
+        "C-k" => jump_view_up,
+        "C-l" => jump_view_right,
+        "C-s" => vim_save_file,
+        "C-\\" => toggle_terminal_float,
         "C-b" | "pageup" => page_up,
         "C-f" | "pagedown" => page_down,
         "C-u" => page_cursor_half_up,
         "C-d" => page_cursor_half_down,
+        "C-i" | "tab" => jump_forward,
+        "C-o" => jump_backward,
 
         "C-w" => { "Window"
             "C-w" | "w" => rotate_view,
@@ -213,134 +187,83 @@ pub fn default() -> HashMap<Mode, KeyTrie> {
             },
         },
 
-        // move under <space>c
-        "C-c" => toggle_comments,
-
-        // z family for save/restore/combine from/to sels from register
-
-        "C-i" | "tab" => jump_forward, // tab == <C-i>
-        "C-o" => jump_backward,
-        "C-s" => save_selection,
-
-        "space" => { "Space"
-            "f" => file_picker,
-            "F" => file_picker_in_current_directory,
-            "e" => file_explorer,
-            "." => file_explorer_in_current_buffer_directory,
-            "b" => buffer_picker,
-            "j" => jumplist_picker,
-            "s" => lsp_or_syntax_symbol_picker,
-            "S" => lsp_or_syntax_workspace_symbol_picker,
-            "d" => diagnostics_picker,
-            "D" => workspace_diagnostics_picker,
-            "g" => changed_file_picker,
-            "a" => code_action,
+        // LazyVim <Space> Leader
+        "space" => { "Leader (LazyVim)"
+            "space" => file_picker,
+            "/" => global_search,
+            "e" => toggle_file_tree,
+            "E" => focus_file_tree,
             "'" => last_picker,
-            "G" => { "Debug (experimental)" sticky=true
-                "l" => dap_launch,
-                "r" => dap_restart,
-                "b" => dap_toggle_breakpoint,
-                "c" => dap_continue,
-                "h" => dap_pause,
-                "i" => dap_step_in,
-                "o" => dap_step_out,
-                "n" => dap_next,
-                "v" => dap_variables,
-                "t" => dap_terminate,
-                "C-c" => dap_edit_condition,
-                "C-l" => dap_edit_log,
-                "s" => { "Switch"
-                    "t" => dap_switch_thread,
-                    "f" => dap_switch_stack_frame,
-                    // sl, sb
-                },
-                "e" => dap_enable_exceptions,
-                "E" => dap_disable_exceptions,
+            "?" => command_palette,
+            "f" => { "Find / Search"
+                "f" => file_picker,
+                "F" => file_picker_in_current_directory,
+                "g" => global_search,
+                "b" => buffer_picker,
+                "s" => lsp_or_syntax_symbol_picker,
+                "S" => lsp_or_syntax_workspace_symbol_picker,
+                "r" => jumplist_picker,
+                "e" => file_explorer_in_current_buffer_directory,
+            },
+            "b" => { "Buffer"
+                "b" => buffer_picker,
+                "d" => vim_buffer_close,
+                "D" => vim_buffer_close_force,
+                "o" => vim_buffer_close_others,
+                "n" => goto_next_buffer,
+                "p" => goto_previous_buffer,
+            },
+            "q" => { "Session"
+                "s" => session_restore_cmd,
+                "l" => session_restore_last_cmd,
+                "w" => session_save_cmd,
+            },
+            "t" => { "Terminal"
+                "t" => toggle_terminal_float,
+                "h" => toggle_terminal_bottom,
+            },
+            "c" => { "Code / LSP"
+                "a" => code_action,
+                "r" => rename_symbol,
+                "f" => vim_format_doc,
+                "d" => diagnostics_picker,
+                "D" => workspace_diagnostics_picker,
+                "k" => hover,
+                "h" => select_references_to_symbol_under_cursor,
+            },
+            "g" => { "Git"
+                "g" => changed_file_picker,
             },
             "w" => { "Window"
                 "C-w" | "w" => rotate_view,
                 "C-s" | "s" => hsplit,
                 "C-v" | "v" => vsplit,
                 "C-t" | "t" => transpose_view,
-                "f" => goto_file_hsplit,
-                "F" => goto_file_vsplit,
                 "C-q" | "q" => wclose,
                 "C-o" | "o" => wonly,
-                "C-h" | "h" | "left" => jump_view_left,
-                "C-j" | "j" | "down" => jump_view_down,
-                "C-k" | "k" | "up" => jump_view_up,
-                "C-l" | "l" | "right" => jump_view_right,
+                "h" | "left" => jump_view_left,
+                "j" | "down" => jump_view_down,
+                "k" | "up" => jump_view_up,
+                "l" | "right" => jump_view_right,
                 "H" => swap_view_left,
                 "J" => swap_view_down,
                 "K" => swap_view_up,
                 "L" => swap_view_right,
-                "n" => { "New split scratch buffer"
-                    "C-s" | "s" => hsplit_new,
-                    "C-v" | "v" => vsplit_new,
-                },
             },
-            "y" => yank_to_clipboard,
-            "Y" => yank_main_selection_to_clipboard,
-            "p" => paste_clipboard_after,
-            "P" => paste_clipboard_before,
-            "R" => replace_selections_with_clipboard,
-            "/" => global_search,
-            "k" => hover,
-            "r" => rename_symbol,
-            "h" => select_references_to_symbol_under_cursor,
-            "c" => toggle_comments,
-            "C" => toggle_block_comments,
-            "A-c" => toggle_line_comments,
-            "?" => command_palette,
-        },
-        "z" => { "View"
-            "z" | "c" => align_view_center,
-            "t" => align_view_top,
-            "b" => align_view_bottom,
-            "m" => align_view_middle,
-            "k" | "up" => scroll_up,
-            "j" | "down" => scroll_down,
-            "C-b" | "pageup" => page_up,
-            "C-f" | "pagedown" => page_down,
-            "C-u" | "backspace" => page_cursor_half_up,
-            "C-d" | "space" => page_cursor_half_down,
-
-            "/" => search,
-            "?" => rsearch,
-            "n" => search_next,
-            "N" => search_prev,
-        },
-        "Z" => { "View" sticky=true
-            "z" | "c" => align_view_center,
-            "t" => align_view_top,
-            "b" => align_view_bottom,
-            "m" => align_view_middle,
-            "k" | "up" => scroll_up,
-            "j" | "down" => scroll_down,
-            "C-b" | "pageup" => page_up,
-            "C-f" | "pagedown" => page_down,
-            "C-u" | "backspace" => page_cursor_half_up,
-            "C-d" | "space" => page_cursor_half_down,
-
-            "/" => search,
-            "?" => rsearch,
-            "n" => search_next,
-            "N" => search_prev,
         },
 
         "\"" => select_register,
+        "q" => record_macro,
+        "@" => replay_macro,
         "|" => shell_pipe,
-        "A-|" => shell_pipe_to,
         "!" => shell_insert_output,
-        "A-!" => shell_append_output,
-        "$" => shell_keep_pipe,
         "C-z" => suspend,
-
         "C-a" => increment,
         "C-x" => decrement,
     });
+
     let mut select = normal.clone();
-    select.merge_nodes(keymap!({ "Select mode"
+    select.merge_nodes(keymap!({ "Visual mode (Vim)"
         "h" | "left" => extend_char_left,
         "j" | "down" => extend_visual_line_down,
         "k" | "up" => extend_visual_line_up,
@@ -353,23 +276,29 @@ pub fn default() -> HashMap<Mode, KeyTrie> {
         "B" => extend_prev_long_word_start,
         "E" => extend_next_long_word_end,
 
-        "A-e" => extend_parent_node_end,
-        "A-b" => extend_parent_node_start,
-
-        "n" => extend_search_next,
-        "N" => extend_search_prev,
+        "0" | "home" => extend_to_line_start,
+        "^" => extend_to_first_nonwhitespace,
+        "$" | "end" => extend_to_line_end,
+        "G" => extend_to_last_line,
 
         "t" => extend_till_char,
         "f" => extend_next_char,
         "T" => extend_till_prev_char,
         "F" => extend_prev_char,
 
-        "home" => extend_to_line_start,
-        "end" => extend_to_line_end,
-        "esc" => exit_select_mode,
+        "i" => select_textobject_inner,
+        "a" => select_textobject_around,
 
-        "v" => normal_mode,
-        "g" => { "Goto"
+        "d" | "x" => vim_visual_delete,
+        "c" => change_selection,
+        "y" => vim_visual_yank,
+        ">" => vim_visual_indent,
+        "<" => vim_visual_unindent,
+
+        "esc" | "v" | "V" => vim_exit_visual_mode,
+
+        "g" => { "Visual g"
+            "c" => vim_visual_comment,
             "g" => extend_to_file_start,
             "|" => extend_to_column,
             "e" => extend_to_last_line,
@@ -378,10 +307,15 @@ pub fn default() -> HashMap<Mode, KeyTrie> {
             "w" => extend_to_word,
         },
     }));
-    let insert = keymap!({ "Insert mode"
-        "esc" => normal_mode,
 
-        "C-s" => commit_undo_checkpoint,
+    let insert = keymap!({ "Insert mode"
+        "esc" => vim_exit_insert_mode,
+        "j" => { "Escape"
+            "k" => vim_exit_insert_mode,
+            "j" => vim_exit_insert_mode,
+        },
+
+        "C-s" => vim_save_file,
         "C-x" => completion,
         "C-r" => insert_register,
 
@@ -404,6 +338,7 @@ pub fn default() -> HashMap<Mode, KeyTrie> {
         "home" => goto_line_start,
         "end" => goto_line_end_newline,
     });
+
     hashmap!(
         Mode::Normal => normal,
         Mode::Select => select,

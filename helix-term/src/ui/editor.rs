@@ -9,7 +9,7 @@ use crate::{
         document::{render_document, LinePos, TextRenderer},
         statusline,
         text_decorations::{self, Decoration, DecorationManager, InlineDiagnostics},
-        Completion, ProgressSpinners,
+        Completion, EmbeddedTerminal, FileTree, ProgressSpinners,
     },
 };
 
@@ -44,6 +44,9 @@ pub struct EditorView {
     spinners: ProgressSpinners,
     /// Tracks if the terminal window is focused by reaction to terminal focus events
     terminal_focused: bool,
+    pub file_tree: FileTree,
+    last_tree_area: Rect,
+    pub terminal: EmbeddedTerminal,
 }
 
 #[derive(Debug, Clone)]
@@ -67,6 +70,9 @@ impl EditorView {
             completion: None,
             spinners: ProgressSpinners::default(),
             terminal_focused: true,
+            file_tree: FileTree::new(),
+            last_tree_area: Rect::default(),
+            terminal: EmbeddedTerminal::new(),
         }
     }
 
@@ -1469,6 +1475,9 @@ impl Component for EditorView {
 
         match event {
             Event::Paste(contents) => {
+                if self.terminal.handle_paste(contents) {
+                    return EventResult::Consumed(None);
+                }
                 self.handle_non_key_input(&mut cx);
                 cx.count = cx.editor.count;
                 commands::paste_bracketed_value(&mut cx, contents.clone());
@@ -1498,6 +1507,14 @@ impl Component for EditorView {
 
                 // clear status
                 cx.editor.status_msg = None;
+
+                if self.terminal.focused && self.terminal.handle_key(key) {
+                    return EventResult::Consumed(None);
+                }
+
+                if self.file_tree.focused && self.file_tree.handle_key(key, cx.editor) {
+                    return EventResult::Consumed(None);
+                }
 
                 let mode = cx.editor.mode();
 
@@ -1597,7 +1614,15 @@ impl Component for EditorView {
                 EventResult::Consumed(callback)
             }
 
-            Event::Mouse(event) => self.handle_mouse_event(event, &mut cx),
+            Event::Mouse(event) => {
+                if self.terminal.handle_mouse(event) {
+                    return EventResult::Consumed(None);
+                }
+                if self.file_tree.handle_mouse(event, self.last_tree_area, cx.editor) {
+                    return EventResult::Consumed(None);
+                }
+                self.handle_mouse_event(event, &mut cx)
+            }
             Event::IdleTimeout => self.handle_idle_timeout(&mut cx),
             Event::FocusGained => {
                 self.terminal_focused = true;
@@ -1636,15 +1661,42 @@ impl Component for EditorView {
 
         // -1 for commandline and -1 for bufferline
         let mut editor_area = area.clip_bottom(1);
+        let mut bufferline_area = area.with_height(1);
+
+        if self.file_tree.visible && area.width >= 24 {
+            let tree_w = self.file_tree.width.min(area.width / 3).max(16);
+            let tree_area = Rect::new(area.x, area.y, tree_w, editor_area.height);
+            self.last_tree_area = tree_area;
+            self.file_tree.render(tree_area, surface, cx.editor);
+            editor_area = editor_area.clip_left(tree_w);
+            bufferline_area = bufferline_area.clip_left(tree_w);
+        } else {
+            self.last_tree_area = Rect::default();
+        }
+
         if use_bufferline {
             editor_area = editor_area.clip_top(1);
         }
+
+        let bottom_term_area = if self.terminal.is_bottom_visible() && editor_area.height >= 10 {
+            let term_h = self
+                .terminal
+                .bottom_height
+                .min(editor_area.height / 2)
+                .max(6);
+            let y = editor_area.y + editor_area.height - term_h;
+            let t_area = Rect::new(editor_area.x, y, editor_area.width, term_h);
+            editor_area = editor_area.clip_bottom(term_h);
+            Some(t_area)
+        } else {
+            None
+        };
 
         // if the terminal size suddenly changed, we need to trigger a resize
         cx.editor.resize(editor_area);
 
         if use_bufferline {
-            Self::render_bufferline(cx.editor, area.with_height(1), surface);
+            Self::render_bufferline(cx.editor, bufferline_area, surface);
         }
 
         for (view, is_focused) in cx.editor.tree.views() {
@@ -1738,9 +1790,21 @@ impl Component for EditorView {
         if let Some(completion) = self.completion.as_mut() {
             completion.render(area, surface, cx);
         }
+
+        if let Some(t_area) = bottom_term_area {
+            self.terminal.render(t_area, surface, cx.editor);
+        } else if self.terminal.is_float_visible() {
+            self.terminal.render(area, surface, cx.editor);
+        }
     }
 
     fn cursor(&self, _area: Rect, editor: &Editor) -> (Option<Position>, CursorKind) {
+        if self.terminal.focused {
+            return self.terminal.cursor();
+        }
+        if self.file_tree.focused {
+            return (None, CursorKind::Hidden);
+        }
         match editor.cursor() {
             // all block cursors are drawn manually
             (pos, CursorKind::Block) => {

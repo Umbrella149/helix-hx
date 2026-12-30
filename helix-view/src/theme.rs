@@ -16,9 +16,22 @@ use crate::graphics::UnderlineStyle;
 pub use crate::graphics::{Color, Modifier, Style};
 
 pub static DEFAULT_THEME_DATA: LazyLock<Value> = LazyLock::new(|| {
-    let bytes = include_bytes!("../../theme.toml");
-    toml::from_str(str::from_utf8(bytes).unwrap()).expect("Failed to parse base default theme")
+    let bytes = include_bytes!("../../runtime/themes/catppuccin_mocha.toml");
+    toml::from_str(str::from_utf8(bytes).unwrap()).expect("Failed to parse catppuccin_mocha default theme")
 });
+
+fn embedded_theme_source(name: &str) -> Option<&'static str> {
+    match name {
+        "catppuccin_mocha" => Some(include_str!("../../runtime/themes/catppuccin_mocha.toml")),
+        "catppuccin_frappe" => Some(include_str!("../../runtime/themes/catppuccin_frappe.toml")),
+        "tokyonight" => Some(include_str!("../../runtime/themes/tokyonight.toml")),
+        _ => None,
+    }
+}
+
+pub fn embedded_theme_names() -> &'static [&'static str] {
+    &["catppuccin_mocha", "catppuccin_frappe", "tokyonight"]
+}
 
 pub static BASE16_DEFAULT_THEME_DATA: LazyLock<Value> = LazyLock::new(|| {
     let bytes = include_bytes!("../../base16_theme.toml");
@@ -143,9 +156,16 @@ impl Loader {
     /// However, it is not recommended that users do this as it will make tracing
     /// errors more difficult.
     fn load_theme(&self, name: &str, visited_paths: &mut HashSet<PathBuf>) -> Result<Value> {
-        let path = self.path(name, visited_paths)?;
-
-        let theme_toml = self.load_toml(path)?;
+        let theme_toml = match self.path(name, visited_paths) {
+            Ok(path) => self.load_toml(path)?,
+            Err(err) => {
+                if let Some(src) = embedded_theme_source(name) {
+                    toml::from_str(src)?
+                } else {
+                    return Err(err);
+                }
+            }
+        };
 
         let inherits = theme_toml.get("inherits");
 
