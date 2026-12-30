@@ -151,6 +151,14 @@ impl EditorView {
 
         Self::doc_diagnostics_highlights_into(doc, theme, &mut overlays);
 
+        if editor.search_highlight_active {
+            if let Some(overlay) =
+                Self::doc_search_highlights(editor, doc, view_offset.anchor, inner.height, theme)
+            {
+                overlays.push(overlay);
+            }
+        }
+
         if is_focused {
             if config.lsp.auto_document_highlight {
                 if let Some(overlay) = Self::doc_document_highlights(doc, view, theme) {
@@ -226,11 +234,33 @@ impl EditorView {
         // if we're not at the edge of the screen, draw a right border
         if viewport.right() != view.area.right() {
             let x = area.right();
-            let border_style = theme.get("ui.window");
+            let editor_panel_focused = !self.file_tree.focused && !self.terminal.focused;
+            let focused_view_area = editor
+                .tree
+                .try_get(editor.tree.focus)
+                .map(|v| v.area)
+                .unwrap_or_default();
+            let accent_fg = theme
+                .try_get("special")
+                .and_then(|s| s.fg)
+                .or_else(|| theme.try_get("keyword").and_then(|s| s.fg))
+                .unwrap_or(Color::Blue);
+            let focused_border_style = Style::default().fg(accent_fg).add_modifier(Modifier::BOLD);
+            let inactive_border_style = theme.get("ui.window");
+            let touches_focused_x = editor_panel_focused
+                && (focused_view_area.right() == x || focused_view_area.left() == x + 1);
+
             for y in area.top()..area.bottom() {
+                let row_touches_focused = touches_focused_x
+                    && y >= focused_view_area.top()
+                    && y < focused_view_area.bottom();
+                let border_style = if row_touches_focused {
+                    focused_border_style
+                } else {
+                    inactive_border_style
+                };
                 surface[(x, y)]
                     .set_symbol(tui::symbols::line::VERTICAL)
-                    //.set_symbol(" ")
                     .set_style(border_style);
             }
         }
@@ -479,6 +509,61 @@ impl EditorView {
         ]);
     }
 
+    pub fn doc_search_highlights(
+        editor: &Editor,
+        doc: &Document,
+        anchor: usize,
+        height: u16,
+        theme: &Theme,
+    ) -> Option<OverlayHighlights> {
+        let query = editor
+            .registers
+            .first(editor.registers.last_search_register, editor)?;
+        if query.is_empty() {
+            return None;
+        }
+        let highlight = theme
+            .find_highlight_exact("ui.highlight")
+            .or_else(|| theme.find_highlight_exact("ui.selection"))?;
+
+        let config = editor.config();
+        let case_insensitive = if config.search.smart_case {
+            !query.chars().any(char::is_uppercase)
+        } else {
+            false
+        };
+        let is_crlf = doc.line_ending == helix_core::LineEnding::Crlf;
+        let regex = helix_stdx::rope::RegexBuilder::new()
+            .syntax(
+                helix_stdx::rope::Config::new()
+                    .case_insensitive(case_insensitive)
+                    .multi_line(true)
+                    .crlf(is_crlf),
+            )
+            .build(&query)
+            .ok()?;
+
+        let text = doc.text().slice(..);
+        let row = text.char_to_line(anchor.min(text.len_chars()));
+        let byte_range = Self::viewport_byte_range(text, row, height);
+
+        let mut ranges = Vec::new();
+        use helix_stdx::rope::RopeSliceExt;
+        for mat in regex.find_iter(text.regex_input_at_bytes(byte_range)) {
+            if mat.end() > mat.start() {
+                let start = text.byte_to_char(mat.start());
+                let end = text.byte_to_char(mat.end());
+                if end > start {
+                    ranges.push(start..end);
+                }
+            }
+        }
+        if ranges.is_empty() {
+            return None;
+        }
+        Some(OverlayHighlights::Homogeneous { highlight, ranges })
+    }
+
     pub fn doc_document_highlights(
         doc: &Document,
         view: &View,
@@ -603,14 +688,16 @@ impl EditorView {
             if range.head > range.anchor {
                 // Standard case.
                 let cursor_start = prev_grapheme_boundary(text, range.head);
-                // non block cursors look like they exclude the cursor
-                let selection_end =
-                    if selection_is_primary && !cursor_is_block && mode != Mode::Insert {
+                // Never render selection background highlights in Insert mode.
+                if mode != Mode::Insert {
+                    // non block cursors look like they exclude the cursor
+                    let selection_end = if selection_is_primary && !cursor_is_block {
                         range.head
                     } else {
                         cursor_start
                     };
-                spans.push((selection_scope, range.anchor..selection_end));
+                    spans.push((selection_scope, range.anchor..selection_end));
+                }
                 // add block cursors
                 // skip primary cursor if terminal is unfocused - terminal cursor is used in that case
                 if !selection_is_primary || (cursor_is_block && is_terminal_focused) {
@@ -624,16 +711,16 @@ impl EditorView {
                 if !selection_is_primary || (cursor_is_block && is_terminal_focused) {
                     spans.push((cursor_scope, range.head..cursor_end));
                 }
-                // non block cursors look like they exclude the cursor
-                let selection_start = if selection_is_primary
-                    && !cursor_is_block
-                    && !(mode == Mode::Insert && cursor_end == range.anchor)
-                {
-                    range.head
-                } else {
-                    cursor_end
-                };
-                spans.push((selection_scope, selection_start..range.anchor));
+                // Never render selection background highlights in Insert mode.
+                if mode != Mode::Insert {
+                    // non block cursors look like they exclude the cursor
+                    let selection_start = if selection_is_primary && !cursor_is_block {
+                        range.head
+                    } else {
+                        cursor_end
+                    };
+                    spans.push((selection_scope, selection_start..range.anchor));
+                }
             }
         }
 
@@ -961,11 +1048,13 @@ impl EditorView {
 
                 // HAXX: if we just entered insert mode from normal, clear key buf
                 // and record the command that got us into this mode.
-                if current_mode == Mode::Insert {
+                if current_mode == Mode::Insert && !cxt.editor.replaying_dot {
                     // how we entered insert mode is important, and we should track that so
                     // we can repeat the side effect.
                     self.last_insert.0 = command.clone();
                     self.last_insert.1.clear();
+                    cxt.editor.last_vim_edit =
+                        Some(helix_view::editor::LastVimEdit::InsertSession);
                 }
             }
 
@@ -1032,17 +1121,18 @@ impl EditorView {
                 let i = i.to_digit(10).unwrap() as usize;
                 cxt.editor.count = NonZeroUsize::new(i);
             }
-            // special handling for repeat operator
+            // special handling for repeat operator (`.`)
             (key!('.'), _) if self.keymaps.pending().is_empty() => {
-                for _ in 0..cxt.editor.count.map_or(1, NonZeroUsize::into) {
-                    // first execute whatever put us into insert mode
-                    self.last_insert.0.execute(cxt);
+                let override_count = cxt.editor.count.map(NonZeroUsize::into);
+                cxt.editor.count = None;
+                cxt.editor.replaying_dot = true;
+
+                let replay_recorded_insert = |this: &mut Self, cxt: &mut commands::Context| {
                     let mut last_savepoint = None;
                     let mut last_request_savepoint = None;
-                    // then replay the inputs
-                    for key in self.last_insert.1.clone() {
+                    for key in this.last_insert.1.clone() {
                         match key {
-                            InsertEvent::Key(key) => self.insert_mode(cxt, key),
+                            InsertEvent::Key(key) => this.insert_mode(cxt, key),
                             InsertEvent::CompletionApply {
                                 trigger_offset,
                                 changes,
@@ -1077,10 +1167,35 @@ impl EditorView {
                             }
                         }
                     }
+                };
+
+                match cxt.editor.last_vim_edit.clone() {
+                    Some(helix_view::editor::LastVimEdit::InsertSession) | None => {
+                        for _ in 0..override_count.unwrap_or(1) {
+                            self.last_insert.0.execute(cxt);
+                            replay_recorded_insert(self, cxt);
+                        }
+                    }
+                    Some(edit) => {
+                        let need_insert_replay =
+                            commands::vim::replay_vim_edit(cxt, &edit, override_count);
+                        if need_insert_replay {
+                            replay_recorded_insert(self, cxt);
+                        }
+                    }
                 }
-                cxt.editor.count = None;
+
+                cxt.editor.replaying_dot = false;
             }
             _ => {
+                if mode == Mode::Select
+                    && self.keymaps.pending().is_empty()
+                    && commands::vim::handle_visual_block_key(cxt, event)
+                {
+                    cxt.editor.count = None;
+                    return;
+                }
+
                 // set the count
                 cxt.count = cxt.editor.count;
                 // TODO: edge case: 0j -> reset to 1
@@ -1095,7 +1210,8 @@ impl EditorView {
                     self.on_next_key(OnKeyCallbackKind::Fallback, cxt, event);
                 }
                 if self.keymaps.pending().is_empty() {
-                    cxt.editor.count = None
+                    cxt.editor.count = None;
+                    commands::vim::sync_visual_selection(cxt.editor);
                 } else {
                     cxt.editor.selected_register = cxt.register.take();
                 }
@@ -1532,23 +1648,18 @@ impl Component for EditorView {
                                         scroll: None,
                                     };
 
-                                    if let EventResult::Consumed(callback) =
-                                        completion.handle_event(event, &mut cx)
-                                    {
-                                        consumed = true;
-                                        Some(callback)
-                                    } else if let EventResult::Consumed(callback) =
-                                        completion.handle_event(&Event::Key(key!(Enter)), &mut cx)
-                                    {
-                                        Some(callback)
-                                    } else {
-                                        None
+                                    match completion.handle_event(event, &mut cx) {
+                                        EventResult::Consumed(callback) => {
+                                            consumed = true;
+                                            Some(callback)
+                                        }
+                                        EventResult::Ignored(callback) => Some(callback),
                                     }
                                 };
 
                                 if let Some(callback) = res {
                                     if callback.is_some() {
-                                        // assume close_fn
+                                        // Close completion menu (and revert any unconfirmed ghost preview)
                                         if let Some(cb) = self.clear_completion(cx.editor) {
                                             if consumed {
                                                 cx.on_next_key_callback =
@@ -1557,6 +1668,18 @@ impl Component for EditorView {
                                                 self.on_next_key =
                                                     Some((cb, OnKeyCallbackKind::Fallback));
                                             }
+                                        }
+                                    } else if !consumed {
+                                        // User continued typing without confirming a ghost preview:
+                                        // restore the pre-preview savepoint BEFORE applying the typed key
+                                        // so LSP incremental sync stays consistent and no item is auto-accepted.
+                                        if let Some(CompleteAction::Selected { savepoint }) =
+                                            cx.editor.last_completion.take()
+                                        {
+                                            let (view, doc) = current!(cx.editor);
+                                            doc.restore(view, &savepoint, false);
+                                            cx.editor.last_completion =
+                                                Some(CompleteAction::Triggered);
                                         }
                                     }
                                 }
@@ -1572,6 +1695,11 @@ impl Component for EditorView {
                         }
                         mode => self.command_mode(mode, &mut cx, key),
                     }
+                }
+
+                if cx.editor.reset_insert_recorder {
+                    self.last_insert.1.clear();
+                    cx.editor.reset_insert_recorder = false;
                 }
 
                 self.on_next_key = cx.on_next_key_callback.take();
@@ -1616,9 +1744,15 @@ impl Component for EditorView {
 
             Event::Mouse(event) => {
                 if self.terminal.handle_mouse(event) {
+                    if self.terminal.focused {
+                        self.file_tree.focused = false;
+                    }
                     return EventResult::Consumed(None);
                 }
                 if self.file_tree.handle_mouse(event, self.last_tree_area, cx.editor) {
+                    if self.file_tree.focused {
+                        self.terminal.focused = false;
+                    }
                     return EventResult::Consumed(None);
                 }
                 self.handle_mouse_event(event, &mut cx)
@@ -1699,9 +1833,17 @@ impl Component for EditorView {
             Self::render_bufferline(cx.editor, bufferline_area, surface);
         }
 
-        for (view, is_focused) in cx.editor.tree.views() {
+        let editor_panel_focused = !self.file_tree.focused && !self.terminal.focused;
+        for (view, is_tree_focused) in cx.editor.tree.views() {
             let doc = cx.editor.document(view.doc).unwrap();
-            self.render_view(cx.editor, doc, view, area, surface, is_focused);
+            self.render_view(
+                cx.editor,
+                doc,
+                view,
+                editor_area,
+                surface,
+                editor_panel_focused && is_tree_focused,
+            );
         }
 
         if config.auto_info {

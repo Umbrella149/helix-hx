@@ -23,6 +23,8 @@ pub struct ConfigRaw {
     #[serde(default, deserialize_with = "deserialize_mode_keymaps")]
     pub keys: Option<HashMap<Mode, KeyTrie>>,
     pub editor: Option<toml::Value>,
+    #[serde(default, alias = "lsp-overrides")]
+    pub lsp_overrides: Option<HashMap<String, toml::Value>>,
 }
 
 /// Errors on `[keys]` entries like `normal = "move_char_left"`: each mode must be a table of

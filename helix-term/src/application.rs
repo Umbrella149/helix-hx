@@ -310,7 +310,9 @@ impl Application {
     {
         loop {
             if self.editor.should_close() {
-                let _ = crate::commands::session::save_session(&self.editor);
+                if !self.editor.tree.is_empty() {
+                    let _ = crate::commands::session::save_session(&self.editor);
+                }
                 return false;
             }
 
@@ -664,6 +666,11 @@ impl Application {
         match event {
             EditorEvent::DocumentSaved(event) => {
                 self.handle_document_write(event);
+                if let Some(editor_view) = self.compositor.find::<ui::EditorView>() {
+                    if editor_view.file_tree.visible {
+                        editor_view.file_tree.refresh_git_status();
+                    }
+                }
                 self.render().await;
             }
             EditorEvent::ConfigEvent(event) => {

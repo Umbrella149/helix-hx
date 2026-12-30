@@ -14,7 +14,7 @@ mod select;
 mod spinner;
 mod statusline;
 pub mod terminal;
-mod text;
+pub(crate) mod text;
 mod text_decorations;
 
 use crate::compositor::Compositor;

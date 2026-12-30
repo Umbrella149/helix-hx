@@ -639,13 +639,23 @@ impl MappableCommand {
         vim_goto_line_or_sof, "Vim goto line or start of file",
         vim_delete_char, "Vim delete character under cursor (x)",
         vim_delete_char_before, "Vim delete character before cursor (X)",
+        vim_replace_char, "Vim replace character under cursor (r)",
+        vim_switch_case, "Vim toggle character case (~)",
+        vim_join_lines, "Vim join lines (J)",
+        vim_paste_after, "Vim paste after (p)",
+        vim_paste_before, "Vim paste before (P)",
         vim_substitute_char, "Vim substitute character under cursor (s)",
         vim_change_line, "Vim change entire line (S)",
         vim_delete_to_line_end, "Vim delete to end of line (D)",
         vim_change_to_line_end, "Vim change to end of line (C)",
         vim_yank_to_line_end, "Vim yank to end of line (Y)",
+        vim_visual_char_mode, "Vim enter visual char mode (v)",
         vim_visual_line_mode, "Vim enter visual line mode (V)",
+        vim_visual_block_mode, "Vim enter visual block mode (Ctrl-v)",
         vim_exit_visual_mode, "Vim exit visual mode",
+        vim_visual_insert, "Vim visual insert (multi-cursor left edge in block mode)",
+        vim_visual_append, "Vim visual append (multi-cursor right edge in block mode)",
+        vim_visual_change, "Vim change visual selection",
         vim_visual_delete, "Vim delete visual selection",
         vim_visual_yank, "Vim yank visual selection",
         vim_visual_indent, "Vim indent visual selection",
@@ -654,6 +664,8 @@ impl MappableCommand {
         vim_exit_insert_mode, "Vim exit insert mode (moves cursor left like Vim)",
         vim_save_file, "Save current file",
         vim_format_doc, "Format current document",
+        vim_show_line_diagnostics, "Show diagnostics for current line in floating popup (D)",
+        toggle_inlay_hints, "Toggle LSP inlay hints (<Space>uh)",
         vim_buffer_close, "Close current buffer without collapsing splits",
         vim_buffer_close_force, "Force close current buffer without collapsing splits",
         vim_buffer_close_others, "Close all other unmodified buffers",
@@ -2377,7 +2389,17 @@ fn search_impl(
 
         // Determine range direction based on the primary range
         let primary = selection.primary();
-        let range = Range::new(start, end).with_direction(primary.direction());
+        let range = match movement {
+            Movement::Extend => Range::new(start, end).with_direction(primary.direction()),
+            Movement::Move => {
+                let next = graphemes::next_grapheme_boundary(text, start);
+                if next > start {
+                    Range::new(start, next)
+                } else {
+                    Range::point(start)
+                }
+            }
+        };
 
         let selection = match movement {
             Movement::Extend => selection.clone().push(range),
@@ -2434,7 +2456,10 @@ fn searcher(cx: &mut Context, direction: Direction) {
         move |cx, regex, event| {
             if event == PromptEvent::Validate {
                 cx.editor.registers.last_search_register = reg;
-            } else if event != PromptEvent::Update {
+                cx.editor.search_highlight_active = true;
+            } else if event == PromptEvent::Update {
+                cx.editor.search_highlight_active = true;
+            } else {
                 return;
             }
             search_impl(
@@ -2475,6 +2500,7 @@ fn search_next_or_prev_impl(cx: &mut Context, movement: Movement, direction: Dir
             )
             .build(&query)
         {
+            cx.editor.search_highlight_active = true;
             for _ in 0..count {
                 search_impl(
                     cx.editor,
@@ -2486,6 +2512,8 @@ fn search_next_or_prev_impl(cx: &mut Context, movement: Movement, direction: Dir
                     true,
                 );
             }
+            let (view, doc) = current!(cx.editor);
+            align_view(doc, view, Align::Center);
         } else {
             let error = format!("Invalid regex: {}", query);
             cx.editor.set_error(error);
@@ -2571,6 +2599,7 @@ fn search_selection_impl(cx: &mut Context, detect_word_boundaries: bool) {
     match cx.editor.registers.push(register, regex) {
         Ok(_) => {
             cx.editor.registers.last_search_register = register;
+            cx.editor.search_highlight_active = true;
             cx.editor.set_status(msg)
         }
         Err(err) => cx.editor.set_error(err.to_string()),
@@ -3043,12 +3072,11 @@ fn delete_selection_impl(cx: &mut Context, op: Operation, yank: YankAction) {
     let only_whole_lines = selection_is_linewise(selection, doc.text());
 
     if cx.register != Some('_') && matches!(yank, YankAction::Yank) {
-        // yank the selection
+        // Store deleted/changed text in the internal unnamed register `"` by default
+        // so delete/change operations never pollute the system clipboard (`+`).
         let text = doc.text().slice(..);
         let values: Vec<String> = selection.fragments(text).map(Cow::into_owned).collect();
-        let reg_name = cx
-            .register
-            .unwrap_or_else(|| cx.editor.config.load().default_yank_register);
+        let reg_name = cx.register.unwrap_or('"');
         if let Err(err) = cx.editor.registers.write(reg_name, values) {
             cx.editor.set_error(err.to_string());
             return;
@@ -6013,7 +6041,23 @@ fn jump_view_right(cx: &mut Context) {
 }
 
 fn jump_view_left(cx: &mut Context) {
-    cx.editor.focus_direction(tree::Direction::Left)
+    if let Some(left_id) = cx
+        .editor
+        .tree
+        .find_split_in_direction(cx.editor.tree.focus, tree::Direction::Left)
+    {
+        cx.editor.focus(left_id);
+    } else {
+        // Already at the leftmost editor split: move focus into the left file tree if visible!
+        cx.callback.push(Box::new(|compositor, _ctx| {
+            if let Some(editor_view) = compositor.find::<ui::EditorView>() {
+                if editor_view.file_tree.visible {
+                    editor_view.file_tree.focused = true;
+                    editor_view.terminal.focused = false;
+                }
+            }
+        }));
+    }
 }
 
 fn jump_view_up(cx: &mut Context) {
@@ -6021,7 +6065,23 @@ fn jump_view_up(cx: &mut Context) {
 }
 
 fn jump_view_down(cx: &mut Context) {
-    cx.editor.focus_direction(tree::Direction::Down)
+    if let Some(down_id) = cx
+        .editor
+        .tree
+        .find_split_in_direction(cx.editor.tree.focus, tree::Direction::Down)
+    {
+        cx.editor.focus(down_id);
+    } else {
+        // Already at the bottom-most editor split: move focus into bottom terminal if visible!
+        cx.callback.push(Box::new(|compositor, _ctx| {
+            if let Some(editor_view) = compositor.find::<ui::EditorView>() {
+                if editor_view.terminal.is_bottom_visible() {
+                    editor_view.terminal.focused = true;
+                    editor_view.file_tree.focused = false;
+                }
+            }
+        }));
+    }
 }
 
 fn swap_view_right(cx: &mut Context) {
@@ -7277,6 +7337,9 @@ fn toggle_file_tree(cx: &mut Context) {
     cx.callback.push(Box::new(move |compositor, _ctx| {
         if let Some(editor_view) = compositor.find::<ui::EditorView>() {
             editor_view.file_tree.toggle(active_file.as_deref());
+            if editor_view.file_tree.focused {
+                editor_view.terminal.focused = false;
+            }
         }
     }));
 }
@@ -7286,6 +7349,7 @@ fn focus_file_tree(cx: &mut Context) {
     cx.callback.push(Box::new(move |compositor, _ctx| {
         if let Some(editor_view) = compositor.find::<ui::EditorView>() {
             editor_view.file_tree.focus_or_open(active_file.as_deref());
+            editor_view.terminal.focused = false;
         }
     }));
 }
@@ -7296,6 +7360,9 @@ fn toggle_terminal_float(cx: &mut Context) {
             editor_view
                 .terminal
                 .toggle(ui::TerminalLayout::Float, ctx.editor);
+            if editor_view.terminal.focused {
+                editor_view.file_tree.focused = false;
+            }
         }
     }));
 }
@@ -7306,6 +7373,9 @@ fn toggle_terminal_bottom(cx: &mut Context) {
             editor_view
                 .terminal
                 .toggle(ui::TerminalLayout::Bottom, ctx.editor);
+            if editor_view.terminal.focused {
+                editor_view.file_tree.focused = false;
+            }
         }
     }));
 }

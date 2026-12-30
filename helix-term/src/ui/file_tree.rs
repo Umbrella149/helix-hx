@@ -1,17 +1,65 @@
 use std::{
-    collections::HashSet,
+    collections::{HashMap, HashSet},
     fs,
     path::{Path, PathBuf},
+    process::Command,
 };
 
 use helix_view::{
     editor::Action,
-    graphics::{Modifier, Rect},
+    graphics::{Color, Modifier, Rect, Style},
     input::{KeyEvent, MouseButton, MouseEvent, MouseEventKind},
     keyboard::{KeyCode, KeyModifiers},
-    Editor,
+    Theme, Editor,
 };
 use tui::buffer::Buffer as Surface;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum GitFileStatus {
+    Renamed = 1,
+    Added = 2,
+    Untracked = 3,
+    Deleted = 4,
+    Modified = 5,
+}
+
+impl GitFileStatus {
+    fn badge(self) -> &'static str {
+        match self {
+            Self::Modified => "M",
+            Self::Untracked => "?",
+            Self::Added => "A",
+            Self::Deleted => "D",
+            Self::Renamed => "R",
+        }
+    }
+
+    fn style(self, theme: &Theme) -> Style {
+        let color = match self {
+            Self::Modified => theme
+                .try_get("warning")
+                .and_then(|s| s.fg)
+                .or_else(|| theme.try_get("diff.delta").and_then(|s| s.fg))
+                .unwrap_or(Color::Yellow),
+            Self::Untracked | Self::Added => theme
+                .try_get("diff.plus")
+                .and_then(|s| s.fg)
+                .or_else(|| theme.try_get("string").and_then(|s| s.fg))
+                .unwrap_or(Color::Green),
+            Self::Deleted => theme
+                .try_get("error")
+                .and_then(|s| s.fg)
+                .or_else(|| theme.try_get("diff.minus").and_then(|s| s.fg))
+                .unwrap_or(Color::Red),
+            Self::Renamed => theme
+                .try_get("info")
+                .and_then(|s| s.fg)
+                .or_else(|| theme.try_get("special").and_then(|s| s.fg))
+                .unwrap_or(Color::Blue),
+        };
+        Style::default().fg(color)
+    }
+}
 
 #[derive(Debug, Clone)]
 struct TreeEntry {
@@ -41,6 +89,8 @@ pub struct FileTree {
     scroll: usize,
     show_hidden: bool,
     input_mode: InputMode,
+    git_files: HashMap<PathBuf, GitFileStatus>,
+    git_dirs: HashMap<PathBuf, GitFileStatus>,
 }
 
 impl FileTree {
@@ -60,23 +110,23 @@ impl FileTree {
             scroll: 0,
             show_hidden: false,
             input_mode: InputMode::None,
+            git_files: HashMap::new(),
+            git_dirs: HashMap::new(),
         };
         tree.refresh();
         tree
     }
 
+    /// Pure toggle (`<Space>e`): if visible -> hide; if hidden -> open and focus.
     pub fn toggle(&mut self, active_file: Option<&Path>) {
-        if !self.visible {
-            self.visible = true;
-            self.focused = true;
-            self.reveal_file(active_file);
-        } else if !self.focused {
-            self.focused = true;
-            self.reveal_file(active_file);
-        } else {
+        if self.visible {
             self.visible = false;
             self.focused = false;
             self.input_mode = InputMode::None;
+        } else {
+            self.visible = true;
+            self.focused = true;
+            self.reveal_file(active_file);
         }
     }
 
@@ -112,6 +162,7 @@ impl FileTree {
         let prev_selected_path = self.entries.get(self.selected).map(|e| e.path.clone());
         self.entries.clear();
         self.collect_dir(&self.root.clone(), 0);
+        self.refresh_git_status();
         if let Some(prev) = prev_selected_path {
             if let Some(idx) = self.entries.iter().position(|e| e.path == prev) {
                 self.selected = idx;
@@ -119,6 +170,92 @@ impl FileTree {
         }
         if self.selected >= self.entries.len() {
             self.selected = self.entries.len().saturating_sub(1);
+        }
+    }
+
+    pub fn refresh_git_status(&mut self) {
+        self.git_files.clear();
+        self.git_dirs.clear();
+
+        let Ok(top_out) = Command::new("git")
+            .args(["rev-parse", "--show-toplevel"])
+            .current_dir(&self.root)
+            .output()
+        else {
+            return;
+        };
+        if !top_out.status.success() {
+            return;
+        }
+        let repo_root_raw = String::from_utf8_lossy(&top_out.stdout).trim().to_string();
+        if repo_root_raw.is_empty() {
+            return;
+        }
+        let repo_root =
+            fs::canonicalize(&repo_root_raw).unwrap_or_else(|_| PathBuf::from(repo_root_raw));
+
+        let Ok(status_out) = Command::new("git")
+            .args(["status", "--porcelain=v1", "-z", "-uall"])
+            .current_dir(&repo_root)
+            .output()
+        else {
+            return;
+        };
+        if !status_out.status.success() {
+            return;
+        }
+
+        let mut tokens = status_out
+            .stdout
+            .split(|&b| b == 0)
+            .filter(|s| !s.is_empty());
+
+        while let Some(entry) = tokens.next() {
+            if entry.len() < 4 {
+                continue;
+            }
+            let x = entry[0] as char;
+            let y = entry[1] as char;
+            let rel_path = String::from_utf8_lossy(&entry[3..]).into_owned();
+            if matches!(x, 'R' | 'C') {
+                // Consume original path token in `-z` format
+                let _ = tokens.next();
+            }
+
+            let status = if x == '?' || y == '?' {
+                GitFileStatus::Untracked
+            } else if x == 'R' || y == 'R' {
+                GitFileStatus::Renamed
+            } else if x == 'D' || y == 'D' {
+                GitFileStatus::Deleted
+            } else if x == 'A' && y == ' ' {
+                GitFileStatus::Added
+            } else if x != ' ' || y != ' ' {
+                GitFileStatus::Modified
+            } else {
+                continue;
+            };
+
+            let full_path = repo_root.join(rel_path.trim_end_matches('/'));
+            self.git_files
+                .entry(full_path.clone())
+                .and_modify(|s| *s = (*s).max(status))
+                .or_insert(status);
+
+            let mut cur = full_path.parent();
+            while let Some(parent) = cur {
+                if !parent.starts_with(&self.root) {
+                    break;
+                }
+                self.git_dirs
+                    .entry(parent.to_path_buf())
+                    .and_modify(|s| *s = (*s).max(status))
+                    .or_insert(status);
+                if parent == self.root {
+                    break;
+                }
+                cur = parent.parent();
+            }
         }
     }
 
@@ -177,7 +314,6 @@ impl FileTree {
             return false;
         }
 
-        // Handle inline prompts first
         match &mut self.input_mode {
             InputMode::Create { parent, buf } => {
                 match key.code {
@@ -421,7 +557,6 @@ impl FileTree {
         match event.kind {
             MouseEventKind::Down(MouseButton::Left) => {
                 self.focused = true;
-                // Row 0 is header
                 if row > area.y {
                     let idx = self.scroll + (row - area.y - 1) as usize;
                     if idx < self.entries.len() {
@@ -459,12 +594,31 @@ impl FileTree {
         } else {
             theme.get("ui.cursorline.primary")
         };
-        let border_style = theme.get("ui.window");
-        let header_style = theme.get("ui.statusline").add_modifier(Modifier::BOLD);
+
+        let accent_fg = theme
+            .try_get("special")
+            .and_then(|s| s.fg)
+            .or_else(|| theme.try_get("keyword").and_then(|s| s.fg))
+            .unwrap_or(Color::Blue);
+        let border_style = if self.focused {
+            Style::default().fg(accent_fg).add_modifier(Modifier::BOLD)
+        } else {
+            theme.get("ui.window")
+        };
+        let header_style = if self.focused {
+            theme
+                .get("ui.statusline")
+                .fg(accent_fg)
+                .add_modifier(Modifier::BOLD)
+        } else {
+            theme
+                .try_get("ui.statusline.inactive")
+                .unwrap_or_else(|| theme.get("ui.statusline"))
+        };
 
         surface.set_style(area, bg_style);
 
-        // Draw right vertical separator
+        // Draw right vertical separator with focus-aware highlight
         let sep_x = area.x + area.width - 1;
         for y in area.y..area.y + area.height {
             surface.set_stringn(sep_x, y, "│", 1, border_style);
@@ -472,23 +626,21 @@ impl FileTree {
 
         let inner_w = area.width.saturating_sub(1) as usize;
 
-        // Header line
+        // Header line with Nerd Font folder tree icon
         let root_name = self
             .root
             .file_name()
             .map(|s| s.to_string_lossy().into_owned())
             .unwrap_or_else(|| self.root.to_string_lossy().into_owned());
-        let header = format!(" {} ", root_name);
+        let header = format!(" \u{e5fe} {} ", root_name);
         surface.set_style(Rect::new(area.x, area.y, inner_w as u16, 1), header_style);
         surface.set_stringn(area.x, area.y, &header, inner_w, header_style);
 
-        // Reserve bottom line for inline input prompt if active
         let has_prompt = !matches!(self.input_mode, InputMode::None);
         let list_height = area
             .height
             .saturating_sub(1 + u16::from(has_prompt)) as usize;
 
-        // Keep selected row visible
         if self.selected < self.scroll {
             self.scroll = self.selected;
         } else if list_height > 0 && self.selected >= self.scroll + list_height {
@@ -509,20 +661,16 @@ impl FileTree {
             };
             let y = area.y + 1 + row_idx as u16;
             let indent = "  ".repeat(entry.depth);
-            let icon = if entry.is_dir {
-                if entry.is_expanded {
-                    "▾ "
-                } else {
-                    "▸ "
-                }
-            } else {
-                "  "
-            };
+            let icon = nerd_font_icon(&entry.name, entry.is_dir, entry.is_expanded);
             let is_active = active_doc_path.as_deref() == Some(entry.path.as_path());
-            let marker = if is_active { "● " } else { "" };
-            let line = format!(" {indent}{icon}{marker}{}", entry.name);
+            let git_status = if entry.is_dir {
+                self.git_dirs.get(&entry.path).copied()
+            } else {
+                self.git_files.get(&entry.path).copied()
+            };
 
-            let style = if entry_idx == self.selected {
+            let is_selected = entry_idx == self.selected;
+            let mut row_style = if is_selected {
                 selected_style
             } else if entry.is_dir {
                 dir_style
@@ -532,8 +680,34 @@ impl FileTree {
                 text_style
             };
 
-            surface.set_style(Rect::new(area.x, y, inner_w as u16, 1), style);
-            surface.set_stringn(area.x, y, &line, inner_w, style);
+            if !is_selected && !entry.is_dir {
+                if let Some(gs) = git_status {
+                    if let Some(fg) = gs.style(theme).fg {
+                        row_style = row_style.fg(fg);
+                    }
+                }
+            }
+
+            let reserve_right = if git_status.is_some() { 2usize } else { 0usize };
+            let name_max_w = inner_w.saturating_sub(reserve_right);
+            let line = format!(" {indent}{icon}{}", entry.name);
+
+            surface.set_style(Rect::new(area.x, y, inner_w as u16, 1), row_style);
+            surface.set_stringn(area.x, y, &line, name_max_w, row_style);
+
+            if let Some(gs) = git_status {
+                if inner_w >= 4 {
+                    let badge = if entry.is_dir { "●" } else { gs.badge() };
+                    let mut badge_style = row_style.patch(gs.style(theme)).add_modifier(Modifier::BOLD);
+                    if is_selected {
+                        if let Some(bg) = selected_style.bg {
+                            badge_style = badge_style.bg(bg);
+                        }
+                    }
+                    let bx = area.x + (inner_w.saturating_sub(2)) as u16;
+                    surface.set_stringn(bx, y, badge, 1, badge_style);
+                }
+            }
         }
 
         if has_prompt {
@@ -548,5 +722,62 @@ impl FileTree {
             surface.set_style(Rect::new(area.x, prompt_y, inner_w as u16, 1), prompt_style);
             surface.set_stringn(area.x, prompt_y, &prompt_text, inner_w, prompt_style);
         }
+    }
+}
+
+fn nerd_font_icon(name: &str, is_dir: bool, is_expanded: bool) -> &'static str {
+    if is_dir {
+        return if is_expanded {
+            "\u{e5fe} " // 
+        } else {
+            "\u{e5ff} " // 
+        };
+    }
+
+    let lower = name.to_ascii_lowercase();
+    match lower.as_str() {
+        "dockerfile" | "containerfile" | ".dockerignore" | "docker-compose.yml"
+        | "docker-compose.yaml" => return "\u{f308} ", // 
+        ".gitignore" | ".gitattributes" | ".gitmodules" | "commit_editmsg" => {
+            return "\u{e702} " // 
+        }
+        "cmakelists.txt" | "makefile" | "gnumakefile" => return "\u{e615} ", // 
+        "cargo.toml" | "cargo.lock" => return "\u{e7a8} ",                   // 
+        _ => {}
+    }
+
+    let ext = Path::new(name)
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+
+    match ext.as_str() {
+        "rs" => "\u{e7a8} ",                                 //  Rust
+        "c" | "h" => "\u{e61e} ",                            //  C
+        "cpp" | "cc" | "cxx" | "hpp" | "hh" | "hxx" => "\u{e61d} ", //  C++
+        "zig" => "\u{e6a9} ",                                //  Zig
+        "py" | "pyi" | "pyw" => "\u{e606} ",                 //  Python
+        "ts" | "mts" | "cts" => "\u{e628} ",                 //  TypeScript
+        "tsx" | "jsx" => "\u{e7ba} ",                        //  TSX/JSX
+        "js" | "mjs" | "cjs" => "\u{e60c} ",                 //  JavaScript
+        "go" => "\u{e627} ",                                 //  Go
+        "lua" => "\u{e620} ",                                //  Lua
+        "json" | "jsonc" | "jsonl" => "\u{e60b} ",           //  JSON
+        "toml" => "\u{e6b2} ",                               //  TOML
+        "yaml" | "yml" => "\u{e615} ",                       //  YAML
+        "md" | "markdown" => "\u{e609} ",                    //  Markdown
+        "sh" | "bash" | "zsh" | "fish" => "\u{e795} ",       //  Shell
+        "dockerfile" => "\u{f308} ",                         //  Docker
+        "html" | "htm" => "\u{e736} ",                       //  HTML
+        "css" | "scss" | "less" => "\u{e749} ",              //  CSS
+        "sql" => "\u{e706} ",                                //  SQL
+        "nix" => "\u{f313} ",                                //  Nix
+        "cmake" => "\u{e615} ",                              //  CMake
+        "vue" => "\u{f0844} ",                               // 󰡄 Vue
+        "svelte" => "\u{e697} ",                             //  Svelte
+        "proto" => "\u{e615} ",                              //  Proto
+        "lock" => "\u{f023} ",                               //  Lock
+        _ => "\u{f0219} ",                                   // 󰈙 Default file
     }
 }

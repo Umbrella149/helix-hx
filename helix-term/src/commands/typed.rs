@@ -117,7 +117,8 @@ fn quit(cx: &mut compositor::Context, _args: Args, event: PromptEvent) -> anyhow
 
     // last view and we have unsaved changes
     if cx.editor.tree.views().count() == 1 {
-        buffers_remaining_impl(cx.editor)?
+        buffers_remaining_impl(cx.editor)?;
+        let _ = crate::commands::session::save_session(cx.editor);
     }
 
     cx.block_try_flush_writes()?;
@@ -131,6 +132,9 @@ fn force_quit(cx: &mut compositor::Context, _args: Args, event: PromptEvent) -> 
         return Ok(());
     }
 
+    if cx.editor.tree.views().count() == 1 {
+        let _ = crate::commands::session::save_session(cx.editor);
+    }
     cx.block_try_flush_writes()?;
     cx.editor.close(view!(cx.editor).id);
 
@@ -1059,6 +1063,8 @@ fn quit_all_impl(cx: &mut compositor::Context, force: bool) -> anyhow::Result<()
     if !force {
         buffers_remaining_impl(cx.editor)?;
     }
+
+    let _ = crate::commands::session::save_session(cx.editor);
 
     // close all views
     let views: Vec<_> = cx.editor.tree.views().map(|(view, _)| view.id).collect();
@@ -4120,6 +4126,17 @@ pub const TYPABLE_COMMAND_LIST: &[TypableCommand] = &[
         },
     },
     TypableCommand {
+        name: "nohlsearch",
+        aliases: &["noh"],
+        doc: "Clear search match highlighting.",
+        fun: nohlsearch,
+        completer: CommandCompleter::none(),
+        signature: Signature {
+            positionals: (0, Some(0)),
+            ..Signature::DEFAULT
+        },
+    },
+    TypableCommand {
         name: "workspace-trust",
         aliases: &[],
         doc: "Allow language servers and local config for the current workspace.",
@@ -4156,11 +4173,361 @@ pub static TYPABLE_COMMAND_MAP: LazyLock<HashMap<&'static str, &'static TypableC
             .collect()
     });
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum VimSubRange {
+    CurrentLine,
+    Full,
+    Visual,
+    Lines(usize, Option<usize>), // 1-based inclusive (None = last line `$`)
+}
+
+struct ParsedVimSubstitute {
+    range: VimSubRange,
+    pattern: String,
+    replacement: String,
+    global: bool,
+    case_insensitive: bool,
+}
+
+fn parse_vim_substitute(input: &str, in_select_mode: bool) -> Option<anyhow::Result<ParsedVimSubstitute>> {
+    let mut s = input.trim_start();
+    if s.is_empty() {
+        return None;
+    }
+
+    let range = if let Some(rest) = s.strip_prefix('%') {
+        s = rest.trim_start();
+        VimSubRange::Full
+    } else if let Some(rest) = s.strip_prefix("'<,'>") {
+        s = rest.trim_start();
+        VimSubRange::Visual
+    } else if s.as_bytes()[0].is_ascii_digit() {
+        let digits_end = s.find(|c: char| !c.is_ascii_digit()).unwrap_or(s.len());
+        let after_first = &s[digits_end..];
+        if let Some(after_comma) = after_first.strip_prefix(',') {
+            let start_line: usize = s[..digits_end].parse().ok()?;
+            if let Some(rest) = after_comma.strip_prefix('$') {
+                s = rest.trim_start();
+                VimSubRange::Lines(start_line.max(1), None)
+            } else {
+                let d2 = after_comma
+                    .find(|c: char| !c.is_ascii_digit())
+                    .unwrap_or(after_comma.len());
+                if d2 == 0 {
+                    return None;
+                }
+                let end_line: usize = after_comma[..d2].parse().ok()?;
+                s = after_comma[d2..].trim_start();
+                VimSubRange::Lines(start_line.max(1), Some(end_line.max(1)))
+            }
+        } else {
+            return None;
+        }
+    } else if in_select_mode {
+        VimSubRange::Visual
+    } else {
+        VimSubRange::CurrentLine
+    };
+
+    let after_cmd = if let Some(rest) = s.strip_prefix("substitute") {
+        rest
+    } else if let Some(rest) = s.strip_prefix('s') {
+        rest
+    } else {
+        return None;
+    };
+
+    let mut chars = after_cmd.chars();
+    let delim = chars.next()?;
+    if delim.is_alphanumeric() || delim.is_whitespace() || matches!(delim, '"' | '|' | '\\') {
+        return None;
+    }
+
+    // Parse pattern up to unescaped `delim`
+    let mut pattern = String::new();
+    let mut found_second_delim = false;
+    while let Some(c) = chars.next() {
+        if c == '\\' {
+            if let Some(next) = chars.next() {
+                if next == delim {
+                    pattern.push(delim);
+                } else {
+                    pattern.push('\\');
+                    pattern.push(next);
+                }
+            } else {
+                pattern.push('\\');
+            }
+        } else if c == delim {
+            found_second_delim = true;
+            break;
+        } else {
+            pattern.push(c);
+        }
+    }
+
+    if !found_second_delim {
+        return Some(Err(anyhow!("Invalid substitute syntax: missing replacement delimiter '{delim}'")));
+    }
+
+    // Parse replacement up to unescaped `delim` (or end of string)
+    let mut raw_rep = String::new();
+    while let Some(c) = chars.next() {
+        if c == '\\' {
+            if let Some(next) = chars.next() {
+                if next == delim {
+                    raw_rep.push(delim);
+                } else {
+                    raw_rep.push('\\');
+                    raw_rep.push(next);
+                }
+            } else {
+                raw_rep.push('\\');
+            }
+        } else if c == delim {
+            break;
+        } else {
+            raw_rep.push(c);
+        }
+    }
+
+    // Convert Vim replacement escapes (`\n`, `\t`, `\\`, `\1`..`\9`, `&`) to `regex::Captures::expand` format
+    let mut replacement = String::new();
+    let mut rep_chars = raw_rep.chars().peekable();
+    while let Some(c) = rep_chars.next() {
+        if c == '\\' {
+            match rep_chars.next() {
+                Some('n') | Some('r') => replacement.push('\n'),
+                Some('t') => replacement.push('\t'),
+                Some('\\') => replacement.push('\\'),
+                Some('&') => replacement.push('&'),
+                Some('0') => replacement.push_str("${0}"),
+                Some(d @ '1'..='9') => {
+                    replacement.push_str("${");
+                    replacement.push(d);
+                    replacement.push('}');
+                }
+                Some(other) => {
+                    replacement.push(other);
+                }
+                None => replacement.push('\\'),
+            }
+        } else if c == '&' {
+            replacement.push_str("${0}");
+        } else {
+            replacement.push(c);
+        }
+    }
+
+    let mut global = false;
+    let mut case_insensitive = false;
+    for flag in chars {
+        match flag {
+            'g' => global = true,
+            'i' => case_insensitive = true,
+            'I' => case_insensitive = false,
+            ' ' | '\t' => {}
+            other => {
+                return Some(Err(anyhow!("Unsupported substitute flag: '{other}'")));
+            }
+        }
+    }
+
+    Some(Ok(ParsedVimSubstitute {
+        range,
+        pattern,
+        replacement,
+        global,
+        case_insensitive,
+    }))
+}
+
+fn execute_vim_substitute(
+    cx: &mut compositor::Context,
+    sub: ParsedVimSubstitute,
+) -> anyhow::Result<()> {
+    if sub.pattern.is_empty() {
+        bail!("Substitute pattern cannot be empty");
+    }
+
+    let re = regex::RegexBuilder::new(&sub.pattern)
+        .case_insensitive(sub.case_insensitive)
+        .build()
+        .map_err(|e| anyhow!("Invalid regex '{}': {e}", sub.pattern))?;
+
+    let was_select = cx.editor.mode() == Mode::Select;
+    let visual_sel = if was_select {
+        let (view, doc) = current_ref!(cx.editor);
+        Some(doc.selection(view.id).clone())
+    } else {
+        cx.editor.last_visual_selection.clone()
+    };
+
+    let (changes, match_count, line_count) = {
+        let (view, doc) = current_ref!(cx.editor);
+        let text = doc.text().slice(..);
+        let total_lines = text.len_lines();
+        let max_content_line = if total_lines > 1 && text.line(total_lines - 1).len_chars() == 0 {
+            total_lines - 2
+        } else {
+            total_lines.saturating_sub(1)
+        };
+
+        // Collect non-overlapping char intervals `(char_start, char_end)` to run per-segment regex replace on
+        let mut segments: Vec<(usize, usize)> = Vec::new();
+        match sub.range {
+            VimSubRange::CurrentLine => {
+                let row = doc.selection(view.id).primary().cursor_line(text).min(max_content_line);
+                let start = text.line_to_char(row);
+                let end = text.line_to_char((row + 1).min(total_lines));
+                segments.push((start, end));
+            }
+            VimSubRange::Full => {
+                for row in 0..=max_content_line {
+                    let start = text.line_to_char(row);
+                    let end = text.line_to_char((row + 1).min(total_lines));
+                    segments.push((start, end));
+                }
+            }
+            VimSubRange::Lines(s1, e1) => {
+                let start_row = s1.saturating_sub(1).min(max_content_line);
+                let end_row = e1
+                    .map_or(max_content_line, |e| e.saturating_sub(1).min(max_content_line));
+                if start_row > end_row {
+                    bail!("Invalid line range: {s1} > {}", end_row + 1);
+                }
+                for row in start_row..=end_row {
+                    let start = text.line_to_char(row);
+                    let end = text.line_to_char((row + 1).min(total_lines));
+                    segments.push((start, end));
+                }
+            }
+            VimSubRange::Visual => {
+                let Some(sel) = visual_sel else {
+                    bail!("No visual selection available for '<,'>s");
+                };
+                for range in sel.iter() {
+                    let r_from = range.from().min(text.len_chars());
+                    let r_to = range.to().min(text.len_chars());
+                    if r_from >= r_to {
+                        continue;
+                    }
+                    let first_row = text.char_to_line(r_from);
+                    let last_row = text.char_to_line(r_to.saturating_sub(1));
+                    for row in first_row..=last_row {
+                        let l_start = text.line_to_char(row);
+                        let l_end = text.line_to_char((row + 1).min(total_lines));
+                        let seg_start = r_from.max(l_start);
+                        let seg_end = r_to.min(l_end);
+                        if seg_start < seg_end {
+                            segments.push((seg_start, seg_end));
+                        }
+                    }
+                }
+            }
+        }
+
+        segments.sort_by_key(|&(s, _)| s);
+        let mut changes: Vec<(usize, usize, Option<Tendril>)> = Vec::new();
+        let mut total_matches = 0usize;
+        let mut affected_lines = 0usize;
+
+        for (seg_start, seg_end) in segments {
+            let slice = text.slice(seg_start..seg_end);
+            let mut seg_str = slice.to_string();
+            // Exclude trailing line ending from line-segment matching so `$` and `.` behave cleanly
+            let mut trimmed_chars = 0usize;
+            if seg_str.ends_with('\n') {
+                seg_str.pop();
+                trimmed_chars += 1;
+                if seg_str.ends_with('\r') {
+                    seg_str.pop();
+                    trimmed_chars += 1;
+                }
+            }
+            let _ = trimmed_chars;
+
+            let mut seg_matched = false;
+            if sub.global {
+                let mut last_end_check = None;
+                for caps in re.captures_iter(&seg_str) {
+                    let m = caps.get(0).unwrap();
+                    if m.start() == m.end() && last_end_check == Some(m.end()) {
+                        continue;
+                    }
+                    last_end_check = Some(m.end());
+                    let char_from = seg_start + seg_str[..m.start()].chars().count();
+                    let char_to = char_from + seg_str[m.start()..m.end()].chars().count();
+                    let mut expanded = String::new();
+                    caps.expand(&sub.replacement, &mut expanded);
+                    changes.push((char_from, char_to, Some(Tendril::from(expanded))));
+                    total_matches += 1;
+                    seg_matched = true;
+                }
+            } else if let Some(caps) = re.captures(&seg_str) {
+                let m = caps.get(0).unwrap();
+                let char_from = seg_start + seg_str[..m.start()].chars().count();
+                let char_to = char_from + seg_str[m.start()..m.end()].chars().count();
+                let mut expanded = String::new();
+                caps.expand(&sub.replacement, &mut expanded);
+                changes.push((char_from, char_to, Some(Tendril::from(expanded))));
+                total_matches += 1;
+                seg_matched = true;
+            }
+            if seg_matched {
+                affected_lines += 1;
+            }
+        }
+
+        (changes, total_matches, affected_lines)
+    };
+
+    if was_select {
+        cx.editor.enter_normal_mode();
+    }
+
+    if match_count == 0 {
+        bail!("Pattern not found: {}", sub.pattern);
+    }
+
+    {
+        let (view, doc) = current!(cx.editor);
+        let first_pos = changes.first().map(|c| c.0).unwrap_or(0);
+        let tx = Transaction::change(doc.text(), changes.into_iter());
+        doc.apply(&tx, view.id);
+        let text = doc.text().slice(..);
+        let pos = first_pos.min(text.len_chars());
+        let next = graphemes::next_grapheme_boundary(text, pos);
+        let cursor_range = if next > pos {
+            Range::new(pos, next)
+        } else {
+            Range::point(pos)
+        };
+        doc.set_selection(view.id, Selection::single(cursor_range.anchor, cursor_range.head));
+        doc.append_changes_to_history(view);
+    }
+
+    cx.editor.set_status(format!(
+        "{match_count} substitution{} on {line_count} line{}",
+        if match_count == 1 { "" } else { "s" },
+        if line_count == 1 { "" } else { "s" },
+    ));
+    Ok(())
+}
+
 fn execute_command_line(
     cx: &mut compositor::Context,
     input: &str,
     event: PromptEvent,
 ) -> anyhow::Result<()> {
+    let in_select = cx.editor.mode() == Mode::Select;
+    if let Some(parsed) = parse_vim_substitute(input, in_select) {
+        if event != PromptEvent::Validate {
+            return Ok(());
+        }
+        return execute_vim_substitute(cx, parsed?);
+    }
+
     let (command, rest, _) = command_line::split(input);
     if command.is_empty() {
         return Ok(());
@@ -4202,6 +4569,11 @@ pub(super) fn execute_command(
 pub(super) fn command_mode(cx: &mut Context) {
     // Keep the register selected before `:` (as in `"a:yank-join`) for the typed command.
     let register = cx.register;
+    let in_visual = cx.editor.mode() == Mode::Select;
+    if in_visual {
+        let (view, doc) = current_ref!(cx.editor);
+        cx.editor.last_visual_selection = Some(doc.selection(view.id).clone());
+    }
     let mut prompt = Prompt::new(
         ":".into(),
         Some(':'),
@@ -4215,6 +4587,9 @@ pub(super) fn command_mode(cx: &mut Context) {
             }
         },
     );
+    if in_visual {
+        prompt = prompt.with_line("'<,'>".to_string(), cx.editor);
+    }
     prompt.doc_fn = Box::new(command_line_doc);
 
     // Calculate initial completion
@@ -4594,6 +4969,18 @@ fn doc_trust_full(editor: &helix_view::Editor) -> bool {
             helix_loader::workspace_trust::TrustQuery::Git,
         )
         .is_trusted()
+}
+
+fn nohlsearch(
+    cx: &mut compositor::Context,
+    _args: Args<'_>,
+    event: PromptEvent,
+) -> anyhow::Result<()> {
+    if event != PromptEvent::Validate {
+        return Ok(());
+    }
+    cx.editor.search_highlight_active = false;
+    Ok(())
 }
 
 fn trust_workspace(

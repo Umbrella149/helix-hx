@@ -209,6 +209,46 @@ impl<T: Item> Menu<T> {
         })
     }
 
+    pub fn select_first_without_callback(&mut self) {
+        if self.cursor.is_none() && !self.matches.is_empty() {
+            self.cursor = Some(0);
+            self.adjust_scroll();
+        }
+    }
+
+    pub fn validate_selection(&mut self, editor: &mut Editor) -> bool {
+        if self.cursor.is_none() && !self.matches.is_empty() {
+            self.cursor = Some(0);
+            self.adjust_scroll();
+        }
+        if let Some(selection) = self.selection() {
+            (self.callback_fn)(editor, Some(selection), MenuEvent::Validate);
+            true
+        } else {
+            false
+        }
+    }
+
+    pub fn abort_selection(&self, editor: &mut Editor) {
+        (self.callback_fn)(editor, self.selection(), MenuEvent::Abort);
+    }
+
+    pub fn step_down(&mut self, editor: &mut Editor) {
+        if self.matches.is_empty() {
+            return;
+        }
+        self.move_down();
+        (self.callback_fn)(editor, self.selection(), MenuEvent::Update);
+    }
+
+    pub fn step_up(&mut self, editor: &mut Editor) {
+        if self.matches.is_empty() {
+            return;
+        }
+        self.move_up();
+        (self.callback_fn)(editor, self.selection(), MenuEvent::Update);
+    }
+
     pub fn is_empty(&self) -> bool {
         self.matches.is_empty()
     }

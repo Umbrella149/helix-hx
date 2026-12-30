@@ -342,12 +342,26 @@ impl EmbeddedTerminal {
 
         let theme = &editor.theme;
         let bg_style = theme.get("ui.background");
+        let accent_fg = theme
+            .try_get("special")
+            .and_then(|s| s.fg)
+            .or_else(|| theme.try_get("keyword").and_then(|s| s.fg))
+            .unwrap_or(Color::Blue);
         let border_style = if self.focused {
-            theme.get("ui.text.focus").add_modifier(Modifier::BOLD)
+            Style::default().fg(accent_fg).add_modifier(Modifier::BOLD)
         } else {
             theme.get("ui.window")
         };
-        let title_style = theme.get("ui.statusline").add_modifier(Modifier::BOLD);
+        let title_style = if self.focused {
+            theme
+                .get("ui.statusline")
+                .fg(accent_fg)
+                .add_modifier(Modifier::BOLD)
+        } else {
+            theme
+                .try_get("ui.statusline.inactive")
+                .unwrap_or_else(|| theme.get("ui.statusline"))
+        };
 
         surface.set_style(outer, bg_style);
 

@@ -669,6 +669,150 @@ impl Tree {
     pub fn area(&self) -> Rect {
         self.area
     }
+
+    pub fn snapshot<T>(&self, mut map_view: impl FnMut(&View) -> Option<T>) -> Option<LayoutSnapshot<T>> {
+        fn build<T>(
+            tree: &Tree,
+            node_id: ViewId,
+            map_view: &mut impl FnMut(&View) -> Option<T>,
+        ) -> Option<LayoutSnapshot<T>> {
+            let node = tree.nodes.get(node_id)?;
+            match &node.content {
+                Content::View(view) => {
+                    let data = map_view(view)?;
+                    Some(LayoutSnapshot::Leaf {
+                        data,
+                        focused: view.id == tree.focus,
+                    })
+                }
+                Content::Container(container) => {
+                    let mut children: Vec<LayoutSnapshot<T>> = container
+                        .children
+                        .iter()
+                        .filter_map(|&cid| build(tree, cid, map_view))
+                        .collect();
+                    match children.len() {
+                        0 => None,
+                        1 => Some(children.pop().unwrap()),
+                        _ => Some(LayoutSnapshot::Split {
+                            layout: container.layout,
+                            children,
+                        }),
+                    }
+                }
+            }
+        }
+        build(self, self.root, &mut map_view)
+    }
+
+    pub fn rebuild_from_snapshot<T, M>(
+        &mut self,
+        snap: LayoutSnapshot<T>,
+        mut make_view: impl FnMut(T) -> (View, M),
+    ) -> (ViewId, Vec<(ViewId, M)>) {
+        self.nodes.clear();
+        self.stack.clear();
+
+        let root_layout = match &snap {
+            LayoutSnapshot::Split { layout, .. } => *layout,
+            LayoutSnapshot::Leaf { .. } => Layout::Vertical,
+        };
+        let root_node = Node::container(root_layout);
+        let root_id = self.nodes.insert(root_node);
+        self.nodes[root_id].parent = root_id;
+        self.root = root_id;
+
+        let mut created_leaves: Vec<(ViewId, M)> = Vec::new();
+        let mut focused_id: Option<ViewId> = None;
+
+        fn populate<T, M>(
+            tree: &mut Tree,
+            parent_id: ViewId,
+            node: LayoutSnapshot<T>,
+            make_view: &mut impl FnMut(T) -> (View, M),
+            leaves: &mut Vec<(ViewId, M)>,
+            focused_id: &mut Option<ViewId>,
+        ) -> ViewId {
+            match node {
+                LayoutSnapshot::Leaf { data, focused } => {
+                    let (view, meta) = make_view(data);
+                    let mut vnode = Node::view(view);
+                    vnode.parent = parent_id;
+                    let vid = tree.nodes.insert(vnode);
+                    tree.get_mut(vid).id = vid;
+                    if focused || focused_id.is_none() {
+                        if focused {
+                            *focused_id = Some(vid);
+                        } else if focused_id.is_none() {
+                            *focused_id = Some(vid);
+                        }
+                    }
+                    leaves.push((vid, meta));
+                    vid
+                }
+                LayoutSnapshot::Split { layout, children } => {
+                    let mut cnode = Node::container(layout);
+                    cnode.parent = parent_id;
+                    let cid = tree.nodes.insert(cnode);
+                    let mut child_ids = Vec::with_capacity(children.len());
+                    for child in children {
+                        let ch_id = populate(tree, cid, child, make_view, leaves, focused_id);
+                        child_ids.push(ch_id);
+                    }
+                    tree.container_mut(cid).children = child_ids;
+                    cid
+                }
+            }
+        }
+
+        match snap {
+            LayoutSnapshot::Leaf { .. } => {
+                let vid = populate(
+                    self,
+                    root_id,
+                    snap,
+                    &mut make_view,
+                    &mut created_leaves,
+                    &mut focused_id,
+                );
+                self.container_mut(root_id).children.push(vid);
+            }
+            LayoutSnapshot::Split { children, .. } => {
+                let mut child_ids = Vec::with_capacity(children.len());
+                for child in children {
+                    let cid = populate(
+                        self,
+                        root_id,
+                        child,
+                        &mut make_view,
+                        &mut created_leaves,
+                        &mut focused_id,
+                    );
+                    child_ids.push(cid);
+                }
+                self.container_mut(root_id).children = child_ids;
+            }
+        }
+
+        let final_focus = focused_id
+            .or_else(|| created_leaves.first().map(|(vid, _)| *vid))
+            .unwrap_or(root_id);
+        self.focus = final_focus;
+        self.recalculate();
+        (final_focus, created_leaves)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LayoutSnapshot<T> {
+    Leaf {
+        data: T,
+        focused: bool,
+    },
+    Split {
+        layout: Layout,
+        children: Vec<LayoutSnapshot<T>>,
+    },
 }
 
 #[derive(Debug)]
@@ -964,5 +1108,33 @@ mod test {
                 .map(|(view, _)| view.area.width)
                 .collect::<Vec<_>>()
         );
+    }
+
+    #[test]
+    fn snapshot_and_rebuild_roundtrip() {
+        let mut tree = Tree::new(Rect::new(0, 0, 120, 40));
+        let d1 = DocumentId::default();
+        let mut v1 = View::new(d1, GutterConfig::default());
+        v1.area = Rect::new(0, 0, 120, 40);
+        let id1 = tree.insert(v1);
+
+        let v2 = View::new(d1, GutterConfig::default());
+        let id2 = tree.split(v2, Layout::Vertical);
+
+        tree.focus = id1;
+        let v3 = View::new(d1, GutterConfig::default());
+        let _id3 = tree.split(v3, Layout::Horizontal);
+
+        // Focus right vertical pane `id2`
+        tree.focus = id2;
+
+        let snap = tree.snapshot(|v| Some((v.area.x, v.area.y))).unwrap();
+        let mut rebuilt = Tree::new(Rect::new(0, 0, 120, 40));
+        let (focused_vid, leaves) = rebuilt.rebuild_from_snapshot(snap, |coords| {
+            (View::new(d1, GutterConfig::default()), coords)
+        });
+        assert_eq!(leaves.len(), 3);
+        assert_eq!(rebuilt.get(focused_vid).area.x, tree.get(id2).area.x);
+        assert_eq!(rebuilt.get(focused_vid).area.width, tree.get(id2).area.width);
     }
 }

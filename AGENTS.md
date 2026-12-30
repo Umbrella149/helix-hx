@@ -1,6 +1,6 @@
 # AGENTS.md — AI 长期维护指南（`helix-hx`）
 
-本文档面向负责开发、调试与长期维护 `helix-hx` 的 AI Agent。任何新会话接手本项目时，请先阅读本文件与 [docs/DEVELOPMENT_SPEC.md](./docs/DEVELOPMENT_SPEC.md)。
+本文档面向负责开发、调试与长期维护 `helix-hx` 的 AI Agent。任何新会话接手本项目时，请先阅读本文件与 [CHEATSHEET.md](./CHEATSHEET.md)。
 
 ---
 
@@ -8,7 +8,7 @@
 
 `helix-hx` 是基于上游 [Helix](https://github.com/helix-editor/helix) 源码深度定制的个人终端编辑器，追求：
 1. **单二进制、极致自包含**：最终产物为单个可执行文件 `hx`，静态链接精选 Tree-sitter 语法库、静态嵌入 `queries/*.scm` 与主题，**不依赖外部 `runtime/` 目录**，免疫系统包更新。
-2. **深度贴合 Neovim / LazyVim 肌肉记忆**：所有交互细节以 [docs/DEVELOPMENT_SPEC.md](./docs/DEVELOPMENT_SPEC.md) 和 [docs/PREFERENCES.md](./docs/PREFERENCES.md) 为准。
+2. **深度贴合 Neovim / LazyVim 肌肉记忆**：交互细节、快捷键与默认配置以 [CHEATSHEET.md](./CHEATSHEET.md) 为准。
 3. **低维护成本与高稳定性**：改动尽量模块化、集中于独立文件，避免对 Helix 核心数据结构做不必要的侵入式重构。
 
 ---
@@ -17,21 +17,26 @@
 
 | 路径 | 职责说明 |
 | :--- | :--- |
-| `helix-loader/build.rs` | 并行编译精选 Tree-sitter C/C++ 语法，使用 `ld -r` + `objcopy --keep-global-symbol` 消除 C 符号冲突并打包为 `libembedded_grammars.a`；同时扫描 `runtime/queries/` 生成 `embedded_queries.rs` |
+| `helix-loader/build.rs` | 并行编译 32 种精选 Tree-sitter C/C++ 语法，使用 `ld -r` + `objcopy --keep-global-symbol` 消除 C 符号冲突并打包为 `libembedded_grammars.a`；同时扫描 `runtime/queries/` 生成 59 个查询目录的 `embedded_queries.rs` |
 | `helix-loader/src/grammar.rs` | 优先加载静态嵌入的 Tree-sitter 语法与 queries，缺失时回退到动态 `.so` / 磁盘文件 |
-| `helix-loader/src/lib.rs` | 配置/缓存/数据目录定位（v1.0 隔离至 `~/.config/helix-hx`） |
+| `helix-loader/src/lib.rs` | 配置/缓存/数据目录隔离至 `~/.config/helix-hx`、`~/.cache/helix-hx`、`~/.local/share/helix-hx` |
+| `helix-loader/src/config.rs` | 加载语言配置并自动合并 `~/.config/helix-hx/config.toml` 中的 `[lsp_overrides.<lang>]` |
 | `helix-view/src/theme.rs` | 静态嵌入 `catppuccin_mocha`（默认）、`catppuccin_frappe`、`tokyonight` 主题 |
-| `helix-view/src/editor.rs` | 编辑器内置默认配置（相对行号、Bufferline、光标形状、诊断策略、补全与编辑选项） |
+| `helix-view/src/editor.rs` | 内置默认配置（关闭 `auto_pairs`/`continue_comments`/行下 `inline_diagnostics`，开启 `rainbow_brackets`/相对行号/Bufferline），维护 `VisualKind`、`LastVimEdit` 与 `search_highlight_active` |
+| `helix-view/src/tree.rs` | 分屏容器树及 `LayoutSnapshot` 序列化/重建能力（支撑会话分屏布局持久化） |
 | `helix-view/src/register.rs` | 剪贴板寄存器读写；无桌面剪贴板（headless/SSH）时自动降级到内存寄存器，不阻断编辑 |
 | `helix-term/build.rs` | 跳过上游动态 `.so` 语法构建（改由 `helix-loader` 静态嵌入） |
-| `helix-term/src/config.rs` | 默认主题与配置加载逻辑（含 v1.0 的 `lsp_overrides` 合并） |
+| `helix-term/src/config.rs` | 默认主题与配置加载逻辑（兼容 `lsp_overrides` 字段） |
 | `helix-term/src/keymap/default.rs` | Vim + LazyVim 默认键位映射（Normal / Visual / Insert） |
-| `helix-term/src/commands/vim.rs` | Vim Operator-Pending 引擎、单键编辑、Visual 辅助与退出插入模式逻辑 |
-| `helix-term/src/commands/session.rs` | 保分屏关闭 Buffer（`<Space>bd`/`bD`/`bo`）与项目会话保存/恢复（`<Space>qs`/`ql`/`qw`） |
-| `helix-term/src/ui/file_tree.rs` | 左侧停靠式文件树侧边栏组件（`<Space>e`） |
+| `helix-term/src/commands/vim.rs` | Vim Operator-Pending 引擎、Visual-Line/Visual-Block、剪贴板隔离粘贴、`.` 点重复回放、`D` 当前行诊断浮窗、`<Space>uh` Inlay Hints 开关 |
+| `helix-term/src/commands/typed.rs` | Vim `:s` / `:%s` / `:'<,'>s` 正则替换（Visual 模式自动预填 `'<,'>`）与 `:noh` 清除搜索高亮 |
+| `helix-term/src/commands/session.rs` | 保分屏关闭 Buffer（`<Space>bd`/`bD`/`bo`）与含完整分屏布局树 + 光标位置的项目会话保存/恢复（`<Space>qs`/`ql`/`qw`） |
+| `helix-term/src/ui/completion.rs` | 补全菜单键位（仅 `Ctrl-n`/`Ctrl-p`/方向键导航、仅 `Ctrl-y` 确认、`Enter`/`Tab` 防误选） |
+| `helix-term/src/ui/file_tree.rs` | 左侧停靠式文件树侧边栏（`<Space>e` 纯开关、Nerd Font 图标、实时 Git 状态标记） |
 | `helix-term/src/ui/terminal.rs` | 基于 POSIX `openpty` + `vt100` 的双形态内置 PTY 终端（浮窗 `<Space>tt` / 底部 `<Space>th`） |
-| `helix-term/src/ui/editor.rs` | 将文件树、底部/浮窗终端、统一窗口焦点与渲染集成进 `EditorView` |
-| `languages.toml` | `use-grammars = { only = [...] }` 控制拉取与静态嵌入的语法集合 |
+| `helix-term/src/ui/editor.rs` | Insert 模式零选区高亮、搜索匹配常驻高亮、`Ctrl-h/j/k/l` 跨面板统一空间导航与焦点高亮边框 |
+| `languages.toml` | `use-grammars = { only = [...] }` 控制拉取与静态嵌入的 32 种语法集合 |
+| `Cargo.toml` | `[profile.release]` 开启 `lto = "thin"` 与 `strip = true`，控制单二进制体积 |
 | `rust-toolchain.toml` | 使用本机 `stable` 工具链（避免触发旧版工具链下载） |
 
 ---
@@ -39,10 +44,8 @@
 ## 3. 文档体系与维护规范
 
 - **`README.md`**：面向用户的项目总览、构建安装方式与文档索引。
+- **`CHEATSHEET.md`**：面向用户的日常快捷键、命令与配置速查表。
 - **`AGENTS.md`**（本文件）：面向 AI 的架构地图、构建命令、不变量与维护规范。
-- **`docs/PREFERENCES.md`**：用户逐项确认的原始偏好问卷（需求源头）。
-- **`docs/DEVELOPMENT_SPEC.md`**：结构化工程规格书与验收测试清单（开发执行依据）。
-- **`CHEATSHEET.md`**：面向用户的日常快捷键速查表。
 
 **维护约束**：
 - 每次修改快捷键、默认配置或新增功能后，必须同步更新 `CHEATSHEET.md`；若涉及架构或新增定制模块，同步更新 `AGENTS.md`。

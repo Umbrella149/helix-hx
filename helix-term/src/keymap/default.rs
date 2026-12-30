@@ -24,15 +24,12 @@ pub fn default() -> HashMap<Mode, KeyTrie> {
         "%" => match_brackets,
         "G" => vim_goto_line_or_eof,
 
-        "t" => find_till_char,
-        "f" => find_next_char,
-        "T" => till_prev_char,
-        "F" => find_prev_char,
-        "r" => replace,
-        "~" => switch_case,
+        "r" => vim_replace_char,
+        "~" => vim_switch_case,
 
-        "v" => select_mode,
+        "v" => vim_visual_char_mode,
         "V" => vim_visual_line_mode,
+        "C-v" => vim_visual_block_mode,
 
         "d" => vim_operator_delete,
         "c" => vim_operator_change,
@@ -43,7 +40,7 @@ pub fn default() -> HashMap<Mode, KeyTrie> {
 
         "x" => vim_delete_char,
         "X" => vim_delete_char_before,
-        "D" => vim_delete_to_line_end,
+        "D" => vim_show_line_diagnostics,
         "C" => vim_change_to_line_end,
         "Y" => vim_yank_to_line_end,
         "s" => vim_substitute_char,
@@ -58,9 +55,9 @@ pub fn default() -> HashMap<Mode, KeyTrie> {
 
         "u" => undo,
         "C-r" | "U" => redo,
-        "p" => paste_after,
-        "P" => paste_before,
-        "J" => join_selections,
+        "p" => vim_paste_after,
+        "P" => vim_paste_before,
+        "J" => vim_join_lines,
         "K" => hover,
 
         "H" => goto_previous_buffer,
@@ -234,21 +231,30 @@ pub fn default() -> HashMap<Mode, KeyTrie> {
             "g" => { "Git"
                 "g" => changed_file_picker,
             },
+            "u" => { "UI / Toggles"
+                "h" => toggle_inlay_hints,
+            },
             "w" => { "Window"
                 "C-w" | "w" => rotate_view,
                 "C-s" | "s" => hsplit,
                 "C-v" | "v" => vsplit,
                 "C-t" | "t" => transpose_view,
+                "f" => goto_file_hsplit,
+                "F" => goto_file_vsplit,
                 "C-q" | "q" => wclose,
                 "C-o" | "o" => wonly,
-                "h" | "left" => jump_view_left,
-                "j" | "down" => jump_view_down,
-                "k" | "up" => jump_view_up,
-                "l" | "right" => jump_view_right,
+                "C-h" | "h" | "left" => jump_view_left,
+                "C-j" | "j" | "down" => jump_view_down,
+                "C-k" | "k" | "up" => jump_view_up,
+                "C-l" | "l" | "right" => jump_view_right,
+                "L" => swap_view_right,
+                "K" => swap_view_up,
                 "H" => swap_view_left,
                 "J" => swap_view_down,
-                "K" => swap_view_up,
-                "L" => swap_view_right,
+                "n" => { "New split scratch buffer"
+                    "C-s" | "s" => hsplit_new,
+                    "C-v" | "v" => vsplit_new,
+                },
             },
         },
 
@@ -281,21 +287,23 @@ pub fn default() -> HashMap<Mode, KeyTrie> {
         "$" | "end" => extend_to_line_end,
         "G" => extend_to_last_line,
 
-        "t" => extend_till_char,
-        "f" => extend_next_char,
-        "T" => extend_till_prev_char,
-        "F" => extend_prev_char,
-
         "i" => select_textobject_inner,
         "a" => select_textobject_around,
 
         "d" | "x" => vim_visual_delete,
-        "c" => change_selection,
+        "c" => vim_visual_change,
         "y" => vim_visual_yank,
+        "p" => vim_paste_after,
+        "P" => vim_paste_before,
         ">" => vim_visual_indent,
         "<" => vim_visual_unindent,
+        "I" => vim_visual_insert,
+        "A" => vim_visual_append,
 
-        "esc" | "v" | "V" => vim_exit_visual_mode,
+        "esc" => vim_exit_visual_mode,
+        "v" => vim_visual_char_mode,
+        "V" => vim_visual_line_mode,
+        "C-v" => vim_visual_block_mode,
 
         "g" => { "Visual g"
             "c" => vim_visual_comment,

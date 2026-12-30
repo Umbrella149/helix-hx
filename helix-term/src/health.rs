@@ -311,7 +311,7 @@ pub fn language(lang_str: String) -> std::io::Result<()> {
     let lang = match syn_loader_conf
         .language
         .iter()
-        .find(|l| l.language_id == lang_str)
+        .find(|l| l.language_id == lang_str || l.grammar.as_deref() == Some(lang_str.as_str()))
     {
         Some(l) => l,
         None => {
@@ -360,7 +360,7 @@ pub fn language(lang_str: String) -> std::io::Result<()> {
     probe_parser(lang.grammar.as_ref().unwrap_or(&lang.language_id))?;
 
     for ts_feat in TsFeature::all() {
-        probe_treesitter_feature(&lang_str, *ts_feat)?
+        probe_treesitter_feature(&lang.language_id, *ts_feat)?
     }
 
     Ok(())

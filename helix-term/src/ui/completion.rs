@@ -1,10 +1,12 @@
 use crate::handlers::completion::LspCompletionItem;
 use crate::ui::{menu, Markdown, Menu, Popup, PromptEvent};
 use crate::{
-    compositor::{Component, Context, Event, EventResult},
+    compositor::{Callback, Component, Compositor, Context, Event, EventResult},
+    ctrl,
     handlers::completion::{
         trigger_auto_completion, CompletionItem, CompletionResponse, ResolveHandler,
     },
+    key, shift,
 };
 use helix_core::snippets::{ActiveSnippet, RenderedSnippet, Snippet};
 use helix_core::{self as core, chars, fuzzy::MATCHER, Assoc, Change, Transaction};
@@ -338,6 +340,10 @@ impl Completion {
 
         // need to recompute immediately in case start_offset != trigger_offset
         completion.score(false);
+        completion
+            .popup
+            .contents_mut()
+            .select_first_without_callback();
 
         completion
     }
@@ -444,6 +450,7 @@ impl Completion {
         }
         self.score(c.is_some());
         self.popup.contents_mut().reset_cursor();
+        self.popup.contents_mut().select_first_without_callback();
     }
 
     pub fn replace_provider_completions(
@@ -460,6 +467,7 @@ impl Completion {
         self.score(false);
         let menu = self.popup.contents_mut();
         menu.ensure_cursor_in_bounds();
+        menu.select_first_without_callback();
     }
 
     pub fn is_empty(&self) -> bool {
@@ -481,7 +489,54 @@ impl Completion {
 
 impl Component for Completion {
     fn handle_event(&mut self, event: &Event, cx: &mut Context) -> EventResult {
-        self.popup.handle_event(event, cx)
+        let Event::Key(key_event) = event else {
+            return self.popup.handle_event(event, cx);
+        };
+
+        let close_fn: Option<Callback> = Some(Box::new(|compositor: &mut Compositor, _| {
+            compositor.remove(Self::ID);
+        }));
+
+        match *key_event {
+            // Navigation: ONLY Ctrl-n / Ctrl-p and Up / Down arrows
+            ctrl!('n') | key!(Down) => {
+                self.popup.contents_mut().step_down(cx.editor);
+                EventResult::Consumed(None)
+            }
+            ctrl!('p') | key!(Up) => {
+                self.popup.contents_mut().step_up(cx.editor);
+                EventResult::Consumed(None)
+            }
+            // Confirmation: ONLY Ctrl-y confirms completion
+            ctrl!('y') => {
+                if self.popup.contents_mut().validate_selection(cx.editor) {
+                    EventResult::Consumed(close_fn)
+                } else {
+                    EventResult::Ignored(close_fn)
+                }
+            }
+            // Explicit dismiss without exiting Insert mode
+            ctrl!('c') | ctrl!('e') => {
+                self.popup.contents_mut().abort_selection(cx.editor);
+                EventResult::Consumed(close_fn)
+            }
+            // Enter and Tab / Shift-Tab MUST NOT select or confirm completion:
+            // close completion menu and fall through to normal Insert mode handling!
+            key!(Enter) | ctrl!('j') | key!(Tab) | shift!(Tab) => {
+                self.popup.contents_mut().abort_selection(cx.editor);
+                EventResult::Ignored(close_fn)
+            }
+            // Documentation / menu paging
+            key!(PageDown) | ctrl!('d') => {
+                self.popup.scroll_half_page_down();
+                EventResult::Consumed(None)
+            }
+            key!(PageUp) | ctrl!('u') => {
+                self.popup.scroll_half_page_up();
+                EventResult::Consumed(None)
+            }
+            _ => EventResult::Ignored(None),
+        }
     }
 
     fn required_size(&mut self, viewport: (u16, u16)) -> Option<(u16, u16)> {

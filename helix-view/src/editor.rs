@@ -1165,7 +1165,7 @@ impl Default for Config {
             cursorcolumn: false,
             gutters: GutterConfig::default(),
             middle_click_paste: true,
-            auto_pairs: AutoPairConfig::default(),
+            auto_pairs: AutoPairConfig::Enable(false),
             auto_completion: true,
             path_completion: true,
             word_completion: WordCompletion::default(),
@@ -1197,7 +1197,7 @@ impl Default for Config {
             },
             text_width: 80,
             completion_replace: false,
-            continue_comments: true,
+            continue_comments: false,
             workspace_lsp_roots: Vec::new(),
             default_line_ending: LineEndingConfig::default(),
             insert_final_newline: true,
@@ -1212,7 +1212,7 @@ impl Default for Config {
             end_of_line_diagnostics: DiagnosticFilter::Enable(Severity::Hint),
             clipboard_provider: ClipboardProvider::default(),
             editor_config: true,
-            rainbow_brackets: false,
+            rainbow_brackets: true,
             kitty_keyboard_protocol: Default::default(),
             buffer_picker: BufferPickerConfig::default(),
             workspace_trust: WorkspaceTrustConfig::default(),
@@ -1246,9 +1246,76 @@ use futures_util::stream::{Flatten, Once};
 
 type Diagnostics = BTreeMap<Uri, Vec<(lsp::Diagnostic, DiagnosticProvider)>>;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum VisualKind {
+    #[default]
+    None,
+    Char,
+    Line {
+        anchor_line: usize,
+    },
+    Block {
+        anchor_row: usize,
+        anchor_col: usize,
+        head_row: usize,
+        head_col: usize,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum VimEditOp {
+    Delete,
+    Change,
+    Indent,
+    Unindent,
+    Format,
+    Comment,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum VimEditTarget {
+    DoubledLine,
+    TextObject { inside: bool, ch: char },
+    FindChar { kind: char, target: char },
+    GotoStart,
+    Motion(char),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LastVimEdit {
+    InsertSession,
+    Operator {
+        op: VimEditOp,
+        target: VimEditTarget,
+        count: usize,
+    },
+    DeleteChar { count: usize },
+    DeleteCharBefore { count: usize },
+    ReplaceChar { ch: char, count: usize },
+    SwitchCase { count: usize },
+    JoinLines { count: usize },
+    Paste {
+        before: bool,
+        register: char,
+        count: usize,
+    },
+}
+
 pub struct Editor {
     /// Current editing mode.
     pub mode: Mode,
+    /// Active Vim visual sub-mode when in `Mode::Select`.
+    pub visual_kind: VisualKind,
+    /// Most recent Visual selection snapshot (used by `:'<,'>s/...`).
+    pub last_visual_selection: Option<Selection>,
+    /// Whether search match highlighting (`hlsearch`) is currently active.
+    pub search_highlight_active: bool,
+    /// Last repeatable Vim edit action for `.` dot-repeat.
+    pub last_vim_edit: Option<LastVimEdit>,
+    /// Signals `EditorView` to clear `last_insert` key buffer when an operator-pending `c` enters Insert mode.
+    pub reset_insert_recorder: bool,
+    /// True while replaying `.` so inner commands do not clobber `last_vim_edit`.
+    pub replaying_dot: bool,
     pub tree: Tree,
     pub next_document_id: DocumentId,
     pub documents: BTreeMap<DocumentId, Document>,
@@ -1403,6 +1470,12 @@ impl Editor {
 
         Self {
             mode: Mode::Normal,
+            visual_kind: VisualKind::None,
+            last_visual_selection: None,
+            search_highlight_active: false,
+            last_vim_edit: None,
+            reset_insert_recorder: false,
+            replaying_dot: false,
             tree: Tree::new(area),
             next_document_id: DocumentId::default(),
             documents: BTreeMap::new(),
@@ -2507,6 +2580,11 @@ impl Editor {
             return;
         }
 
+        if self.mode == Mode::Select {
+            let (view, doc) = current_ref!(self);
+            self.last_visual_selection = Some(doc.selection(view.id).clone());
+        }
+        self.visual_kind = VisualKind::None;
         self.mode = Mode::Normal;
         let (view, doc) = current!(self);
 

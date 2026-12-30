@@ -507,11 +507,6 @@ mod tests {
             root.search(&["C-w".parse::<KeyEvent>().unwrap()]).unwrap(),
             "Mismatch for window mode on `Space-w` and `Ctrl-w`"
         );
-        assert_eq!(
-            root.search(&[key!('z')]).unwrap(),
-            root.search(&[key!('Z')]).unwrap(),
-            "Mismatch for view mode on `z` and `Z`"
-        );
     }
 
     #[test]
