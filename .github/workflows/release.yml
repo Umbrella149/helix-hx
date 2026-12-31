@@ -50,8 +50,9 @@ jobs:
           HOME=/tmp/hx-empty-home HELIX_RUNTIME=/tmp/hx-nonexistent /tmp/hx-verify --version
           HEALTH=$(HOME=/tmp/hx-empty-home HELIX_RUNTIME=/tmp/hx-nonexistent /tmp/hx-verify --health rust)
           echo "$HEALTH"
-          echo "$HEALTH" | grep -q "Tree-sitter parser: ✓"
-          echo "$HEALTH" | grep -q "Highlight queries: ✓"
+          CLEAN_HEALTH=$(printf '%s\n' "$HEALTH" | sed 's/\x1b\[[0-9;]*m//g')
+          echo "$CLEAN_HEALTH" | grep -q "Tree-sitter parser: ✓"
+          echo "$CLEAN_HEALTH" | grep -q "Highlight queries: ✓"
           ldd /tmp/hx-verify
           rm -rf /tmp/hx-verify /tmp/hx-empty-home
 
