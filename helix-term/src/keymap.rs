@@ -492,9 +492,10 @@ mod tests {
         );
         // Merged nodes were ordered at the end
         let node = keymap.search(&[key!(' '), key!('s')]).unwrap();
-        assert_eq!(
-            node.node().unwrap().keys().copied().collect::<Vec<_>>(),
-            vec![key!('v'), key!('c')]
+        let keys: Vec<_> = node.node().unwrap().keys().copied().collect();
+        assert!(
+            keys.ends_with(&[key!('v'), key!('c')]),
+            "Expected merged keys [v, c] at the end, got {keys:?}"
         );
     }
 

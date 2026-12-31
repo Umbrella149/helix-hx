@@ -28,10 +28,11 @@
 | `helix-term/build.rs` | 跳过上游动态 `.so` 语法构建（改由 `helix-loader` 静态嵌入） |
 | `helix-term/src/config.rs` | 默认主题与配置加载逻辑（兼容 `lsp_overrides` 字段） |
 | `helix-term/src/keymap/default.rs` | Vim + LazyVim 默认键位映射（Normal / Visual / Insert） |
-| `helix-term/src/commands/vim.rs` | Vim Operator-Pending 引擎、Visual-Line/Visual-Block、剪贴板隔离粘贴、`.` 点重复回放、`D` 当前行诊断浮窗、`<Space>uh` Inlay Hints 开关 |
+| `helix-term/src/commands/vim.rs` | Vim Operator-Pending 引擎、Vim 行内光标边界约束（Normal/Visual `h`/`l`/`j`/`k` 不落 `\n` 且不跨行）、Visual-Line/Visual-Block、剪贴板隔离粘贴、`.` 点重复回放、`D` 当前行诊断浮窗、`<Space>uh` Inlay Hints 开关 |
 | `helix-term/src/commands/typed.rs` | Vim `:s` / `:%s` / `:'<,'>s` 正则替换（Visual 模式自动预填 `'<,'>`）与 `:noh` 清除搜索高亮 |
 | `helix-term/src/commands/session.rs` | 保分屏关闭 Buffer（`<Space>bd`/`bD`/`bo`）与含完整分屏布局树 + 光标位置的项目会话保存/恢复（`<Space>qs`/`ql`/`qw`） |
 | `helix-term/src/ui/completion.rs` | 补全菜单键位（仅 `Ctrl-n`/`Ctrl-p`/方向键导航、仅 `Ctrl-y` 确认、`Enter`/`Tab` 防误选） |
+| `helix-term/src/ui/picker.rs` | Picker 顶部边框动态标题渲染（CWD/Root 路径折叠与左截断）及 File Picker / Global Search 实时过滤热切换（`Alt-h` 隐藏文件 / `Alt-i` 忽略文件） |
 | `helix-term/src/ui/file_tree.rs` | 左侧停靠式文件树侧边栏（`<Space>e` 纯开关、Nerd Font 图标、实时 Git 状态标记） |
 | `helix-term/src/ui/terminal.rs` | 基于 POSIX `openpty` + `vt100` 的双形态内置 PTY 终端（浮窗 `<Space>tt` / 底部 `<Space>th`） |
 | `helix-term/src/ui/editor.rs` | Insert 模式零选区高亮、搜索匹配常驻高亮、`Ctrl-h/j/k/l` 跨面板统一空间导航与焦点高亮边框 |

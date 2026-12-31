@@ -82,6 +82,79 @@ impl From<DocumentId> for PathOrId<'_> {
 }
 
 type FileCallback<T> = Box<dyn for<'a> Fn(&'a Editor, &'a T) -> Option<FileLocation<'a>>>;
+type TitleCallback<D> = Box<dyn Fn(&D, usize) -> String>;
+type FilterToggleCallback<T, D> = Box<dyn Fn(&mut Picker<T, D>, PickerFilterToggle, &mut Context)>;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PickerFilterToggle {
+    Hidden,
+    Ignored,
+}
+
+/// Format a picker title such as `Files (CWD): ~/Projects/helix-hx [+hidden]`,
+/// folding `$HOME` to `~` and left-truncating the path with `…` when narrower than `max_width`.
+pub fn format_picker_title(
+    prefix: &str,
+    root: &Path,
+    show_hidden: bool,
+    show_ignored: bool,
+    max_width: usize,
+) -> String {
+    use helix_core::unicode::width::UnicodeWidthStr;
+
+    let display_path = if let Some(home) = std::env::var_os("HOME") {
+        let home_path = Path::new(&home);
+        if let Ok(rel) = root.strip_prefix(home_path) {
+            if rel.as_os_str().is_empty() {
+                "~".to_string()
+            } else {
+                format!("~{}{}", std::path::MAIN_SEPARATOR, rel.display())
+            }
+        } else {
+            root.display().to_string()
+        }
+    } else {
+        root.display().to_string()
+    };
+
+    let suffix = match (show_hidden, show_ignored) {
+        (false, false) => "",
+        (true, false) => " [+hidden]",
+        (false, true) => " [+ignored]",
+        (true, true) => " [+hidden +ignored]",
+    };
+
+    let head = format!("{prefix}: ");
+    let reserved = head.width() + suffix.width();
+
+    if max_width == 0 || reserved >= max_width {
+        return format!("{head}{display_path}{suffix}");
+    }
+
+    let path_budget = max_width - reserved;
+    if display_path.width() <= path_budget {
+        return format!("{head}{display_path}{suffix}");
+    }
+
+    if path_budget <= 1 {
+        return format!("{head}…{suffix}");
+    }
+
+    let target_tail_width = path_budget - 1; // 1 cell for '…'
+    let mut tail_chars: Vec<char> = Vec::new();
+    let mut acc_width = 0usize;
+    for ch in display_path.chars().rev() {
+        let ch_w = helix_core::unicode::width::UnicodeWidthChar::width(ch).unwrap_or(0);
+        if acc_width + ch_w > target_tail_width {
+            break;
+        }
+        acc_width += ch_w;
+        tail_chars.push(ch);
+    }
+    tail_chars.reverse();
+    let tail: String = tail_chars.into_iter().collect();
+    format!("{head}…{tail}{suffix}")
+}
 
 /// File path and range of lines (used to align and highlight lines)
 pub type FileLocation<'a> = (PathOrId<'a>, Option<(usize, usize)>);
@@ -272,6 +345,10 @@ pub struct Picker<T: 'static + Send + Sync, D: 'static> {
     /// An event handler for syntax highlighting the currently previewed file.
     preview_highlight_handler: Sender<Arc<Path>>,
     dynamic_query_handler: Option<Sender<DynamicQueryChange>>,
+    /// Optional dynamic title rendered on the top border of the picker box.
+    title_fn: Option<TitleCallback<D>>,
+    /// Optional handler for live filter toggles (`Alt-h` hidden / `Alt-i` ignored).
+    filter_toggle_fn: Option<FilterToggleCallback<T, D>>,
 }
 
 impl<T: 'static + Send + Sync, D: 'static + Send + Sync> Picker<T, D> {
@@ -397,6 +474,8 @@ impl<T: 'static + Send + Sync, D: 'static + Send + Sync> Picker<T, D> {
             file_fn: None,
             preview_highlight_handler: PreviewHighlightHandler::<T, D>::default().spawn(),
             dynamic_query_handler: None,
+            title_fn: None,
+            filter_toggle_fn: None,
         }
     }
 
@@ -447,6 +526,7 @@ impl<T: 'static + Send + Sync, D: 'static + Send + Sync> Picker<T, D> {
             query: self.primary_query(),
             // Treat the initial query as a paste.
             is_paste: true,
+            force: false,
         };
         helix_event::send_blocking(&handler, event);
         self.dynamic_query_handler = Some(handler);
@@ -456,6 +536,45 @@ impl<T: 'static + Send + Sync, D: 'static + Send + Sync> Picker<T, D> {
     pub fn with_default_action(mut self, action: Action) -> Self {
         self.default_action = action;
         self
+    }
+
+    pub fn with_title(mut self, title_fn: impl Fn(&D, usize) -> String + 'static) -> Self {
+        self.title_fn = Some(Box::new(title_fn));
+        self
+    }
+
+    pub fn with_filter_toggle(
+        mut self,
+        toggle_fn: impl Fn(&mut Self, PickerFilterToggle, &mut Context) + 'static,
+    ) -> Self {
+        self.filter_toggle_fn = Some(Box::new(toggle_fn));
+        self
+    }
+
+    pub fn editor_data(&self) -> &Arc<D> {
+        &self.editor_data
+    }
+
+    /// Increment picker version to cancel in-flight injectors, clear current items,
+    /// reset cursor, and return a fresh injector while preserving the current prompt/pattern.
+    pub fn restart_stream(&mut self) -> Injector<T, D> {
+        self.version.fetch_add(1, atomic::Ordering::Relaxed);
+        self.matcher.restart(false);
+        self.cursor = 0;
+        self.injector()
+    }
+
+    /// Force-rerun the dynamic query (e.g. after toggling search filters) while keeping the prompt.
+    pub fn rerun_dynamic_query(&mut self) {
+        self.cursor = 0;
+        if let Some(handler) = &self.dynamic_query_handler {
+            let event = DynamicQueryChange {
+                query: self.primary_query(),
+                is_paste: true,
+                force: true,
+            };
+            helix_event::send_blocking(handler, event);
+        }
     }
 
     /// Move the cursor by a number of lines, either down (`Forward`) or up (`Backward`)
@@ -578,6 +697,7 @@ impl<T: 'static + Send + Sync, D: 'static + Send + Sync> Picker<T, D> {
             let event = DynamicQueryChange {
                 query: self.primary_query(),
                 is_paste,
+                force: false,
             };
             helix_event::send_blocking(handler, event);
         }
@@ -701,12 +821,20 @@ impl<T: 'static + Send + Sync, D: 'static + Send + Sync> Picker<T, D> {
         let background = cx.editor.theme.get("ui.background");
         surface.clear_with(area, background);
 
-        const BLOCK: Block<'_> = Block::bordered();
+        let mut block = Block::bordered();
+        if let Some(title_fn) = &self.title_fn {
+            let avail = area.width.saturating_sub(4) as usize;
+            let title = title_fn(&self.editor_data, avail);
+            if !title.is_empty() && area.width > 4 {
+                let title_style = cx.editor.theme.get("ui.text").add_modifier(Modifier::BOLD);
+                block = block.title(Span::styled(format!(" {title} "), title_style));
+            }
+        }
 
         // calculate the inner area inside the box
-        let inner = BLOCK.inner(area);
+        let inner = block.inner(area);
 
-        BLOCK.render(area, surface);
+        block.render(area, surface);
 
         // -- Render the input bar:
 
@@ -1175,6 +1303,18 @@ impl<I: 'static + Send + Sync, D: 'static + Send + Sync> Component for Picker<I,
             ctrl!('t') => {
                 self.toggle_preview();
             }
+            alt!('h') => {
+                if let Some(toggle_fn) = self.filter_toggle_fn.take() {
+                    toggle_fn(self, PickerFilterToggle::Hidden, ctx);
+                    self.filter_toggle_fn = Some(toggle_fn);
+                }
+            }
+            alt!('i') => {
+                if let Some(toggle_fn) = self.filter_toggle_fn.take() {
+                    toggle_fn(self, PickerFilterToggle::Ignored, ctx);
+                    self.filter_toggle_fn = Some(toggle_fn);
+                }
+            }
             _ => {
                 self.prompt_handle_event(event, ctx);
             }
@@ -1211,3 +1351,35 @@ impl<T: 'static + Send + Sync, D> Drop for Picker<T, D> {
 }
 
 type PickerCallback<T> = Box<dyn Fn(&mut Context, &T, Action)>;
+
+#[cfg(test)]
+mod picker_title_tests {
+    use super::*;
+
+    #[test]
+    fn formats_picker_title_with_tags_and_left_truncation() {
+        let root = Path::new("/tmp/very/long/project/workspace/helix-hx");
+        let full = format_picker_title("Files (CWD)", root, false, false, 120);
+        assert_eq!(
+            full,
+            "Files (CWD): /tmp/very/long/project/workspace/helix-hx"
+        );
+
+        let with_hidden = format_picker_title("Files (Root)", root, true, false, 120);
+        assert_eq!(
+            with_hidden,
+            "Files (Root): /tmp/very/long/project/workspace/helix-hx [+hidden]"
+        );
+
+        let with_both = format_picker_title("Grep (CWD)", root, true, true, 120);
+        assert_eq!(
+            with_both,
+            "Grep (CWD): /tmp/very/long/project/workspace/helix-hx [+hidden +ignored]"
+        );
+
+        // Narrow terminal width triggers left-truncation preserving the tail
+        let narrow = format_picker_title("Files (CWD)", root, false, false, 32);
+        assert!(narrow.starts_with("Files (CWD): …"));
+        assert!(narrow.ends_with("helix-hx"));
+    }
+}

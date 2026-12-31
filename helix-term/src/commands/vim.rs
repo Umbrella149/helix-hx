@@ -1,8 +1,12 @@
 use super::*;
 use helix_core::{
-    graphemes::{next_grapheme_boundary, prev_grapheme_boundary},
+    graphemes::{
+        next_grapheme_boundary, nth_next_grapheme_boundary, nth_prev_grapheme_boundary,
+        prev_grapheme_boundary,
+    },
+    line_ending::line_end_char_index,
     movement::{self, Direction},
-    textobject, Range, Selection,
+    textobject, Range, RopeSlice, Selection,
 };
 use helix_view::{
     document::Mode,
@@ -786,6 +790,135 @@ fn collapse_to_next_word_start(editor: &mut Editor) {
         }
     });
     doc.set_selection(view.id, selection);
+}
+
+/// Clamp a character index to the valid Vim Normal/Visual cursor range `[line_start, last_char]`
+/// of its line, never landing on the trailing newline (`\n` / `\r\n`).
+/// On an empty line or empty file, returns `line_start`.
+fn clamp_cursor_to_line(text: RopeSlice, pos: usize) -> usize {
+    if text.len_chars() == 0 {
+        return 0;
+    }
+    let pos = pos.min(text.len_chars());
+    let line = text.char_to_line(pos);
+    let line_start = text.line_to_char(line);
+    let line_end = line_end_char_index(&text, line);
+    let max_pos = if line_end > line_start {
+        prev_grapheme_boundary(text, line_end).max(line_start)
+    } else {
+        line_start
+    };
+    pos.clamp(line_start, max_pos)
+}
+
+fn vim_move_horizontally_in_line(
+    text: RopeSlice,
+    range: Range,
+    dir: Direction,
+    count: usize,
+    behaviour: Movement,
+) -> Range {
+    if text.len_chars() == 0 {
+        return range;
+    }
+    let pos = range.cursor(text).min(text.len_chars());
+    let line = text.char_to_line(pos);
+    let line_start = text.line_to_char(line);
+    let line_end = line_end_char_index(&text, line);
+    let max_pos = if line_end > line_start {
+        prev_grapheme_boundary(text, line_end).max(line_start)
+    } else {
+        line_start
+    };
+    let clamped_pos = pos.clamp(line_start, max_pos);
+    let new_pos = match dir {
+        Direction::Forward => nth_next_grapheme_boundary(text, clamped_pos, count).min(max_pos),
+        Direction::Backward => {
+            nth_prev_grapheme_boundary(text, clamped_pos, count).max(line_start)
+        }
+    };
+    range.put_cursor(text, new_pos, behaviour == Movement::Extend)
+}
+
+fn vim_clamp_vertical_range(text: RopeSlice, mut range: Range, behaviour: Movement) -> Range {
+    let saved_old_visual_pos = range.old_visual_position;
+    let cur = range.cursor(text);
+    let clamped = clamp_cursor_to_line(text, cur);
+    if clamped != cur {
+        range = range.put_cursor(text, clamped, behaviour == Movement::Extend);
+        range.old_visual_position = saved_old_visual_pos;
+    }
+    range
+}
+
+fn vim_move_horizontal_impl(cx: &mut Context, dir: Direction, behaviour: Movement) {
+    let count = cx.count();
+    let (view, doc) = current!(cx.editor);
+    let text = doc.text().slice(..);
+    let selection = doc.selection(view.id).clone().transform(|range| {
+        vim_move_horizontally_in_line(text, range, dir, count, behaviour)
+    });
+    doc.set_selection(view.id, selection);
+}
+
+fn vim_move_vertical_visual_impl(cx: &mut Context, dir: Direction, behaviour: Movement) {
+    let count = cx.count();
+    let should_clamp = cx.editor.mode != Mode::Insert;
+    let (view, doc) = current!(cx.editor);
+    let text = doc.text().slice(..);
+    let text_fmt = doc.text_format(view.inner_area(doc).width, None);
+    let mut annotations = view.text_annotations(doc, None);
+
+    let selection = doc.selection(view.id).clone().transform(|range| {
+        let moved = move_vertically_visual(
+            text,
+            range,
+            dir,
+            count,
+            behaviour,
+            &text_fmt,
+            &mut annotations,
+        );
+        if should_clamp {
+            vim_clamp_vertical_range(text, moved, behaviour)
+        } else {
+            moved
+        }
+    });
+    drop(annotations);
+    doc.set_selection(view.id, selection);
+}
+
+pub fn vim_move_char_left(cx: &mut Context) {
+    vim_move_horizontal_impl(cx, Direction::Backward, Movement::Move);
+}
+
+pub fn vim_move_char_right(cx: &mut Context) {
+    vim_move_horizontal_impl(cx, Direction::Forward, Movement::Move);
+}
+
+pub fn vim_move_visual_line_up(cx: &mut Context) {
+    vim_move_vertical_visual_impl(cx, Direction::Backward, Movement::Move);
+}
+
+pub fn vim_move_visual_line_down(cx: &mut Context) {
+    vim_move_vertical_visual_impl(cx, Direction::Forward, Movement::Move);
+}
+
+pub fn vim_extend_char_left(cx: &mut Context) {
+    vim_move_horizontal_impl(cx, Direction::Backward, Movement::Extend);
+}
+
+pub fn vim_extend_char_right(cx: &mut Context) {
+    vim_move_horizontal_impl(cx, Direction::Forward, Movement::Extend);
+}
+
+pub fn vim_extend_visual_line_up(cx: &mut Context) {
+    vim_move_vertical_visual_impl(cx, Direction::Backward, Movement::Extend);
+}
+
+pub fn vim_extend_visual_line_down(cx: &mut Context) {
+    vim_move_vertical_visual_impl(cx, Direction::Forward, Movement::Extend);
 }
 
 pub fn vim_move_next_word_start(cx: &mut Context) {
@@ -1832,6 +1965,7 @@ pub fn vim_exit_insert_mode(cx: &mut Context) {
         } else {
             head
         };
+        let pos = clamp_cursor_to_line(text, pos);
         let next = next_grapheme_boundary(text, pos);
         if next > pos {
             Range::new(pos, next)
@@ -2006,4 +2140,197 @@ pub fn vim_show_line_diagnostics(cx: &mut Context) {
     cx.callback.push(Box::new(move |compositor, _ctx| {
         compositor.replace_or_push("line-diagnostics", popup);
     }));
+}
+
+#[cfg(test)]
+mod vim_cursor_tests {
+    use super::*;
+    use helix_core::{doc_formatter::TextFormat, text_annotations::TextAnnotations, Rope};
+
+    #[test]
+    fn clamp_empty_file_does_not_panic() {
+        let rope = Rope::from("");
+        let slice = rope.slice(..);
+        assert_eq!(clamp_cursor_to_line(slice, 0), 0);
+        let r = vim_move_horizontally_in_line(
+            slice,
+            Range::point(0),
+            Direction::Forward,
+            5,
+            Movement::Move,
+        );
+        assert_eq!(r.cursor(slice), 0);
+        let r = vim_move_horizontally_in_line(
+            slice,
+            Range::point(0),
+            Direction::Backward,
+            5,
+            Movement::Move,
+        );
+        assert_eq!(r.cursor(slice), 0);
+    }
+
+    #[test]
+    fn horizontal_movement_never_crosses_lines_or_lands_on_newline() {
+        let rope = Rope::from("abc\n\r\nx\n你好🙂\nend");
+        let slice = rope.slice(..);
+
+        // Line 0: "abc\n" (indices 0,1,2; newline at 3)
+        let r = vim_move_horizontally_in_line(
+            slice,
+            Range::point(0),
+            Direction::Forward,
+            10,
+            Movement::Move,
+        );
+        assert_eq!(r.cursor(slice), 2);
+        let r = vim_move_horizontally_in_line(
+            slice,
+            Range::point(2),
+            Direction::Forward,
+            1,
+            Movement::Move,
+        );
+        assert_eq!(r.cursor(slice), 2);
+        let r = vim_move_horizontally_in_line(
+            slice,
+            Range::point(1),
+            Direction::Backward,
+            10,
+            Movement::Move,
+        );
+        assert_eq!(r.cursor(slice), 0);
+
+        // Line 1: "\r\n" (empty line at index 4)
+        let line1 = slice.line_to_char(1);
+        assert_eq!(clamp_cursor_to_line(slice, line1), line1);
+        let r = vim_move_horizontally_in_line(
+            slice,
+            Range::point(line1),
+            Direction::Forward,
+            3,
+            Movement::Move,
+        );
+        assert_eq!(r.cursor(slice), line1);
+        let r = vim_move_horizontally_in_line(
+            slice,
+            Range::point(line1),
+            Direction::Backward,
+            3,
+            Movement::Move,
+        );
+        assert_eq!(r.cursor(slice), line1);
+
+        // Line 2: "x\n" (single-char line)
+        let line2 = slice.line_to_char(2);
+        let r = vim_move_horizontally_in_line(
+            slice,
+            Range::point(line2),
+            Direction::Forward,
+            1,
+            Movement::Move,
+        );
+        assert_eq!(r.cursor(slice), line2);
+
+        // Line 3: "你好🙂\n" (multibyte UTF-8 & emoji)
+        let line3 = slice.line_to_char(3);
+        let r = vim_move_horizontally_in_line(
+            slice,
+            Range::point(line3),
+            Direction::Forward,
+            10,
+            Movement::Move,
+        );
+        assert_eq!(slice.char(r.cursor(slice)), '🙂');
+
+        // Line 4: "end" (last line without trailing newline)
+        let line4 = slice.line_to_char(4);
+        let r = vim_move_horizontally_in_line(
+            slice,
+            Range::point(line4),
+            Direction::Forward,
+            10,
+            Movement::Move,
+        );
+        assert_eq!(slice.char(r.cursor(slice)), 'd');
+    }
+
+    #[test]
+    fn vertical_movement_clamps_to_last_char_and_preserves_old_visual_position() {
+        let rope = Rope::from("abcdefgh\nab\n\nabcdefgh\n");
+        let slice = rope.slice(..);
+        let text_fmt = TextFormat::default();
+        let mut annotations = TextAnnotations::default();
+
+        // Start on line 0 at col 6 ('g')
+        let start = Range::point(6);
+        // Move down to short line 1 ("ab\n"): should clamp to 'b' (index 10) while keeping col 6
+        let moved1 = move_vertically_visual(
+            slice,
+            start,
+            Direction::Forward,
+            1,
+            Movement::Move,
+            &text_fmt,
+            &mut annotations,
+        );
+        let clamped1 = vim_clamp_vertical_range(slice, moved1, Movement::Move);
+        assert_eq!(slice.char(clamped1.cursor(slice)), 'b');
+        assert_eq!(clamped1.old_visual_position, Some((0, 6)));
+
+        // Move down to empty line 2 ("\n"): should clamp to line_start (12) while keeping col 6
+        let moved2 = move_vertically_visual(
+            slice,
+            clamped1,
+            Direction::Forward,
+            1,
+            Movement::Move,
+            &text_fmt,
+            &mut annotations,
+        );
+        let clamped2 = vim_clamp_vertical_range(slice, moved2, Movement::Move);
+        assert_eq!(clamped2.cursor(slice), slice.line_to_char(2));
+        assert_eq!(clamped2.old_visual_position, Some((0, 6)));
+
+        // Move down to long line 3 ("abcdefgh\n"): should restore col 6 ('g')
+        let moved3 = move_vertically_visual(
+            slice,
+            clamped2,
+            Direction::Forward,
+            1,
+            Movement::Move,
+            &text_fmt,
+            &mut annotations,
+        );
+        let clamped3 = vim_clamp_vertical_range(slice, moved3, Movement::Move);
+        assert_eq!(slice.char(clamped3.cursor(slice)), 'g');
+    }
+
+    #[test]
+    fn visual_extend_horizontal_does_not_cross_line() {
+        let rope = Rope::from("ab\ncd\n");
+        let slice = rope.slice(..);
+
+        // Start Visual selection on 'a' (Range 0..1), extend right by 5 -> stops on 'b' (Range 0..2)
+        let r = vim_move_horizontally_in_line(
+            slice,
+            Range::new(0, 1),
+            Direction::Forward,
+            5,
+            Movement::Extend,
+        );
+        assert_eq!(r.cursor(slice), 1);
+        assert_eq!(r.from(), 0);
+        assert_eq!(r.to(), 2);
+
+        // Start on line 1 'c' (Range 3..4), extend left by 5 -> stays on 'c'
+        let r = vim_move_horizontally_in_line(
+            slice,
+            Range::new(3, 4),
+            Direction::Backward,
+            5,
+            Movement::Extend,
+        );
+        assert_eq!(r.cursor(slice), 3);
+    }
 }

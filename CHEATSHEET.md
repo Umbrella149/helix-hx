@@ -51,12 +51,15 @@
 ## 4. LazyVim `<Space>` Leader 快捷键
 | 快捷键 | 功能 |
 | :--- | :--- |
-| `<Space><Space>` 或 `<Space>ff` | 模糊找文件（当前工作区） |
-| `<Space>fF` | 模糊找文件（当前文件所在目录） |
-| `<Space>/` 或 `<Space>fg` | 全局 Grep 文本搜索 |
+| `<Space><Space>` 或 `<Space>ff` | 模糊找文件（**CWD 当前工作目录**） |
+| `<Space>fF` | 模糊找文件（**项目根 / Workspace Root**） |
 | `<Space>fb` 或 `<Space>bb` | 搜索已打开的 Buffer |
-| `<Space>fs` / `<Space>fS` | 搜索当前文档符号 / 工作区符号 |
 | `<Space>fr` | 跳转历史列表 |
+| `<Space>fe` | 当前 Buffer 目录文件浏览器 |
+| `<Space>/` 或 `<Space>sg` | 全局 Grep 文本搜索（**CWD 当前工作目录**） |
+| `<Space>sG` | 全局 Grep 文本搜索（**项目根 / Workspace Root**） |
+| `<Space>ss` / `<Space>sS` | 搜索当前文档符号 / 工作区符号 |
+| `<Space>sd` / `<Space>sD` | 当前文档诊断列表 / 工作区诊断列表（`<Space>cd` / `<Space>cD` 同样保留） |
 | `<Space>e` / `<Space>E` | **纯开关**左侧文件树侧边栏（可见则隐藏，隐藏则打开并聚焦）/ 聚焦文件树 |
 | `<Space>tt` 或 `Ctrl-\` | 开关居中**浮窗终端**（隐藏时后台保活） |
 | `<Space>th` | 开关**底部拆分终端**（隐藏时后台保活） |
@@ -67,6 +70,18 @@
 | `<Space>gg` | Git 修改文件列表 |
 | `<Space>qs` / `<Space>ql` / `<Space>qw` | 恢复当前项目会话 / 恢复上次会话 / 手动保存会话（**完整保存并恢复多窗口分屏布局**） |
 | `<Space>?` | 命令面板 |
+
+### Picker 弹窗内快捷键（Find Files / Global Grep 等）
+> File Picker 与 Global Grep 顶部边框实时显示当前模式与根目录（如 `Files (CWD): ~/Projects/helix-hx`、`Grep (Root): ~/Projects/helix-hx [+hidden]`）。
+
+| 快捷键 | 功能 |
+| :--- | :--- |
+| `Alt-h` | **实时热切换隐藏文件**（保留搜索词，包含 `.env`/`.github/` 等，始终排除 `.git/`；仅本次 Picker 生效） |
+| `Alt-i` | **实时热切换忽略文件**（保留搜索词，无视 `.gitignore` 等规则，始终排除 `.git/`；仅本次 Picker 生效） |
+| `Ctrl-t` | 开关右侧预览面板 |
+| `Ctrl-n` / `Ctrl-p`（或 `↓` / `↑` / `Tab`） | 上下选择候选项（`Ctrl-d` / `Ctrl-u` 翻页） |
+| `Enter` / `Ctrl-v` / `Ctrl-s` | 当前窗口打开 / 垂直分屏打开 / 水平分屏打开 |
+| `Esc` / `Ctrl-c` | 关闭 Picker |
 
 ## 5. 左侧文件树侧边栏（Nerd Font + Git 状态，聚焦时）
 | 快捷键 | 功能 |

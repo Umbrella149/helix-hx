@@ -388,7 +388,8 @@ impl MappableCommand {
         search_selection, "Use current selection as search pattern",
         search_selection_detect_word_boundaries, "Use current selection as the search pattern, automatically wrapping with `\\b` on word boundaries",
         make_search_word_bounded, "Modify current search to make it word bounded",
-        global_search, "Global search in workspace folder",
+        global_search, "Global search in current working directory",
+        global_search_in_workspace, "Global search in workspace root",
         extend_line, "Select current line, if already selected, extend to another line based on the anchor",
         extend_line_below, "Select current line, if already selected, extend to next line",
         extend_line_above, "Select current line, if already selected, extend to previous line",
@@ -629,6 +630,14 @@ impl MappableCommand {
         vim_operator_unindent, "Vim unindent operator (< + motion/text-object, <<)",
         vim_operator_format, "Vim format operator (= + motion/text-object)",
         vim_operator_comment, "Vim comment operator (gc + motion/text-object, gcc)",
+        vim_move_char_left, "Vim move left within current line",
+        vim_move_char_right, "Vim move right within current line",
+        vim_move_visual_line_up, "Vim move visual line up (clamped within line)",
+        vim_move_visual_line_down, "Vim move visual line down (clamped within line)",
+        vim_extend_char_left, "Vim extend left within current line",
+        vim_extend_char_right, "Vim extend right within current line",
+        vim_extend_visual_line_up, "Vim extend visual line up (clamped within line)",
+        vim_extend_visual_line_down, "Vim extend visual line down (clamped within line)",
         vim_move_next_word_start, "Vim move to start of next word",
         vim_move_prev_word_start, "Vim move to start of previous word",
         vim_move_next_word_end, "Vim move to end of next word",
@@ -2647,19 +2656,40 @@ fn make_search_word_bounded(cx: &mut Context) {
 }
 
 fn global_search(cx: &mut Context) {
+    let cwd = helix_stdx::env::current_working_dir();
+    if !cwd.exists() {
+        cx.editor
+            .set_error("Current working directory does not exist");
+        return;
+    }
+    global_search_in(cx, cwd, "CWD");
+}
+
+fn global_search_in_workspace(cx: &mut Context) {
+    let root = find_workspace().0;
+    if !root.exists() {
+        cx.editor.set_error("Workspace directory does not exist");
+        return;
+    }
+    global_search_in(cx, root, "Root");
+}
+
+fn global_search_in(cx: &mut Context, search_root: PathBuf, root_label: &'static str) {
+    use std::sync::atomic::{AtomicBool, Ordering};
+
     #[derive(Debug)]
-    struct FileResult<'a> {
-        path: Cow<'a, Path>,
+    struct FileResult {
+        path: PathBuf,
         /// 0 indexed line start
         line_start: usize,
         /// 0 indexed line end
         line_end: usize,
     }
 
-    impl FileResult<'_> {
+    impl FileResult {
         fn new(path: &Path, line_start: usize, line_end: usize) -> Self {
             Self {
-                path: helix_stdx::path::get_relative_path(path.to_path_buf()),
+                path: path.to_path_buf(),
                 line_start,
                 line_end,
             }
@@ -2667,23 +2697,33 @@ fn global_search(cx: &mut Context) {
     }
 
     struct GlobalSearchConfig {
+        root: PathBuf,
+        root_label: &'static str,
         smart_case: bool,
         file_picker_config: helix_view::editor::FilePickerConfig,
         style: PathStyleConfig,
+        show_hidden: AtomicBool,
+        show_ignored: AtomicBool,
     }
 
     let config = cx.editor.config();
+    let initial_show_hidden = !config.file_picker.hidden;
     let config = GlobalSearchConfig {
+        root: search_root,
+        root_label,
         smart_case: config.search.smart_case,
         file_picker_config: config.file_picker.clone(),
         style: PathStyleConfig::new(&cx.editor.theme),
+        show_hidden: AtomicBool::new(initial_show_hidden),
+        show_ignored: AtomicBool::new(false),
     };
 
     let columns = [
         PickerColumn::new("path", |item: &FileResult, config: &GlobalSearchConfig| {
+            let display_path = item.path.strip_prefix(&config.root).unwrap_or(&item.path);
             config
                 .style
-                .stylize(Some(&item.path), Some(item.line_start))
+                .stylize(Some(display_path), Some(item.line_start))
         }),
         PickerColumn::hidden("contents"),
     ];
@@ -2696,10 +2736,9 @@ fn global_search(cx: &mut Context) {
             return async { Ok(()) }.boxed();
         }
 
-        let search_root = helix_stdx::env::current_working_dir();
+        let search_root = config.root.clone();
         if !search_root.exists() {
-            return async { Err(anyhow::anyhow!("Current working directory does not exist")) }
-                .boxed();
+            return async { Err(anyhow::anyhow!("Search directory does not exist")) }.boxed();
         }
 
         let documents: Vec<_> = editor
@@ -2723,6 +2762,8 @@ fn global_search(cx: &mut Context) {
             }
         };
 
+        let show_hidden = config.show_hidden.load(Ordering::Relaxed);
+        let show_ignored = config.show_ignored.load(Ordering::Relaxed);
         let dedup_symlinks = config.file_picker_config.deduplicate_links;
         let absolute_root = search_root
             .canonicalize()
@@ -2734,82 +2775,105 @@ fn global_search(cx: &mut Context) {
                 .binary_detection(BinaryDetection::quit(b'\x00'))
                 .multi_line(true)
                 .build();
-            WalkBuilder::new(search_root)
-                .hidden(config.file_picker_config.hidden)
-                .parents(config.file_picker_config.parents)
-                .ignore(config.file_picker_config.ignore)
+            let mut walk_builder = WalkBuilder::new(search_root);
+            walk_builder
+                .hidden(!show_hidden)
+                .parents(if show_ignored {
+                    false
+                } else {
+                    config.file_picker_config.parents
+                })
+                .ignore(if show_ignored {
+                    false
+                } else {
+                    config.file_picker_config.ignore
+                })
                 .follow_links(config.file_picker_config.follow_symlinks)
-                .git_ignore(config.file_picker_config.git_ignore)
-                .git_global(config.file_picker_config.git_global)
-                .git_exclude(config.file_picker_config.git_exclude)
+                .git_ignore(if show_ignored {
+                    false
+                } else {
+                    config.file_picker_config.git_ignore
+                })
+                .git_global(if show_ignored {
+                    false
+                } else {
+                    config.file_picker_config.git_global
+                })
+                .git_exclude(if show_ignored {
+                    false
+                } else {
+                    config.file_picker_config.git_exclude
+                })
                 .max_depth(config.file_picker_config.max_depth)
                 .filter_entry(move |entry| {
                     filter_picker_entry(entry, &absolute_root, dedup_symlinks)
-                })
-                .add_custom_ignore_filename(helix_loader::config_dir().join("ignore"))
-                .add_custom_ignore_filename(".helix/ignore")
-                .build_parallel()
-                .run(|| {
-                    let mut searcher = searcher.clone();
-                    let matcher = matcher.clone();
-                    let injector = injector.clone();
-                    let documents = &documents;
-                    Box::new(move |entry: Result<DirEntry, ignore::Error>| -> WalkState {
-                        let entry = match entry {
-                            Ok(entry) => entry,
-                            Err(_) => return WalkState::Continue,
-                        };
-
-                        if !entry.path().is_file() {
-                            return WalkState::Continue;
-                        }
-
-                        let mut stop = false;
-                        let sink = sinks::UTF8(|line_start, line_content| {
-                            let line_start = line_start as usize - 1;
-                            let line_end = line_start + line_content.lines().count() - 1;
-                            stop = injector
-                                .push(FileResult::new(entry.path(), line_start, line_end))
-                                .is_err();
-
-                            Ok(!stop)
-                        });
-                        let doc = documents.iter().find(|&(doc_path, _)| {
-                            doc_path
-                                .as_ref()
-                                .is_some_and(|doc_path| doc_path == entry.path())
-                        });
-
-                        let result = if let Some((_, doc)) = doc {
-                            // there is already a buffer for this file
-                            // search the buffer instead of the file because it's faster
-                            // and captures new edits without requiring a save
-                            if searcher.multi_line_with_matcher(&matcher) {
-                                // in this case a continuous buffer is required
-                                // convert the rope to a string
-                                let text = doc.to_string();
-                                searcher.search_slice(&matcher, text.as_bytes(), sink)
-                            } else {
-                                searcher.search_reader(
-                                    &matcher,
-                                    RopeReader::new(doc.slice(..)),
-                                    sink,
-                                )
-                            }
-                        } else {
-                            searcher.search_path(&matcher, entry.path(), sink)
-                        };
-
-                        if let Err(err) = result {
-                            log::error!("Global search error: {}, {}", entry.path().display(), err);
-                        }
-                        if stop {
-                            WalkState::Quit
-                        } else {
-                            WalkState::Continue
-                        }
-                    })
                 });
+            if !show_ignored {
+                walk_builder
+                    .add_custom_ignore_filename(helix_loader::config_dir().join("ignore"))
+                    .add_custom_ignore_filename(".helix/ignore");
+            }
+            walk_builder.build_parallel().run(|| {
+                let mut searcher = searcher.clone();
+                let matcher = matcher.clone();
+                let injector = injector.clone();
+                let documents = &documents;
+                Box::new(move |entry: Result<DirEntry, ignore::Error>| -> WalkState {
+                    let entry = match entry {
+                        Ok(entry) => entry,
+                        Err(_) => return WalkState::Continue,
+                    };
+
+                    if !entry.path().is_file() {
+                        return WalkState::Continue;
+                    }
+
+                    let mut stop = false;
+                    let sink = sinks::UTF8(|line_start, line_content| {
+                        let line_start = line_start as usize - 1;
+                        let line_end = line_start + line_content.lines().count() - 1;
+                        stop = injector
+                            .push(FileResult::new(entry.path(), line_start, line_end))
+                            .is_err();
+
+                        Ok(!stop)
+                    });
+                    let doc = documents.iter().find(|&(doc_path, _)| {
+                        doc_path
+                            .as_ref()
+                            .is_some_and(|doc_path| doc_path == entry.path())
+                    });
+
+                    let result = if let Some((_, doc)) = doc {
+                        // there is already a buffer for this file
+                        // search the buffer instead of the file because it's faster
+                        // and captures new edits without requiring a save
+                        if searcher.multi_line_with_matcher(&matcher) {
+                            // in this case a continuous buffer is required
+                            // convert the rope to a string
+                            let text = doc.to_string();
+                            searcher.search_slice(&matcher, text.as_bytes(), sink)
+                        } else {
+                            searcher.search_reader(
+                                &matcher,
+                                RopeReader::new(doc.slice(..)),
+                                sink,
+                            )
+                        }
+                    } else {
+                        searcher.search_path(&matcher, entry.path(), sink)
+                    };
+
+                    if let Err(err) = result {
+                        log::error!("Global search error: {}, {}", entry.path().display(), err);
+                    }
+                    if stop {
+                        WalkState::Quit
+                    } else {
+                        WalkState::Continue
+                    }
+                })
+            });
             Ok(())
         }
         .boxed()
@@ -2866,8 +2930,30 @@ fn global_search(cx: &mut Context) {
              line_start,
              line_end,
              ..
-         }| { Some((path.as_ref().into(), Some((*line_start, *line_end)))) },
+         }| { Some((path.as_path().into(), Some((*line_start, *line_end)))) },
     )
+    .with_title(|config, max_width| {
+        let prefix = format!("Grep ({})", config.root_label);
+        ui::format_picker_title(
+            &prefix,
+            &config.root,
+            config.show_hidden.load(Ordering::Relaxed),
+            config.show_ignored.load(Ordering::Relaxed),
+            max_width,
+        )
+    })
+    .with_filter_toggle(|picker, toggle, _cx| {
+        let config = picker.editor_data();
+        match toggle {
+            ui::PickerFilterToggle::Hidden => {
+                config.show_hidden.fetch_xor(true, Ordering::Relaxed);
+            }
+            ui::PickerFilterToggle::Ignored => {
+                config.show_ignored.fetch_xor(true, Ordering::Relaxed);
+            }
+        }
+        picker.rerun_dynamic_query();
+    })
     .with_history_register(Some(reg))
     .with_dynamic_query(get_files, Some(275));
 
@@ -3257,7 +3343,7 @@ fn file_picker(cx: &mut Context) {
         cx.editor.set_error("Workspace directory does not exist");
         return;
     }
-    let picker = ui::file_picker(cx.editor, root);
+    let picker = ui::file_picker_with_label(cx.editor, root, "Root");
     cx.push_layer(Box::new(overlaid(picker)));
 }
 
@@ -3283,7 +3369,7 @@ fn file_picker_in_current_buffer_directory(cx: &mut Context) {
         }
     };
 
-    let picker = ui::file_picker(cx.editor, path);
+    let picker = ui::file_picker_with_label(cx.editor, path, "Buffer");
     cx.push_layer(Box::new(overlaid(picker)));
 }
 
@@ -3294,7 +3380,7 @@ fn file_picker_in_current_directory(cx: &mut Context) {
             .set_error("Current working directory does not exist");
         return;
     }
-    let picker = ui::file_picker(cx.editor, cwd);
+    let picker = ui::file_picker_with_label(cx.editor, cwd, "CWD");
     cx.push_layer(Box::new(overlaid(picker)));
 }
 

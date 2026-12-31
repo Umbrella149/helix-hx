@@ -6,10 +6,10 @@ use helix_core::hashmap;
 
 pub fn default() -> HashMap<Mode, KeyTrie> {
     let normal = keymap!({ "Normal mode (Vim)"
-        "h" | "left" => move_char_left,
-        "j" | "down" => move_visual_line_down,
-        "k" | "up" => move_visual_line_up,
-        "l" | "right" => move_char_right,
+        "h" | "left" => vim_move_char_left,
+        "j" | "down" => vim_move_visual_line_down,
+        "k" | "up" => vim_move_visual_line_up,
+        "l" | "right" => vim_move_char_right,
 
         "w" => vim_move_next_word_start,
         "b" => vim_move_prev_word_start,
@@ -186,21 +186,26 @@ pub fn default() -> HashMap<Mode, KeyTrie> {
 
         // LazyVim <Space> Leader
         "space" => { "Leader (LazyVim)"
-            "space" => file_picker,
+            "space" => file_picker_in_current_directory,
             "/" => global_search,
             "e" => toggle_file_tree,
             "E" => focus_file_tree,
             "'" => last_picker,
             "?" => command_palette,
-            "f" => { "Find / Search"
-                "f" => file_picker,
-                "F" => file_picker_in_current_directory,
-                "g" => global_search,
+            "f" => { "Find"
+                "f" => file_picker_in_current_directory,
+                "F" => file_picker,
                 "b" => buffer_picker,
-                "s" => lsp_or_syntax_symbol_picker,
-                "S" => lsp_or_syntax_workspace_symbol_picker,
                 "r" => jumplist_picker,
                 "e" => file_explorer_in_current_buffer_directory,
+            },
+            "s" => { "Search"
+                "g" => global_search,
+                "G" => global_search_in_workspace,
+                "s" => lsp_or_syntax_symbol_picker,
+                "S" => lsp_or_syntax_workspace_symbol_picker,
+                "d" => diagnostics_picker,
+                "D" => workspace_diagnostics_picker,
             },
             "b" => { "Buffer"
                 "b" => buffer_picker,
@@ -270,10 +275,10 @@ pub fn default() -> HashMap<Mode, KeyTrie> {
 
     let mut select = normal.clone();
     select.merge_nodes(keymap!({ "Visual mode (Vim)"
-        "h" | "left" => extend_char_left,
-        "j" | "down" => extend_visual_line_down,
-        "k" | "up" => extend_visual_line_up,
-        "l" | "right" => extend_char_right,
+        "h" | "left" => vim_extend_char_left,
+        "j" | "down" => vim_extend_visual_line_down,
+        "k" | "up" => vim_extend_visual_line_up,
+        "l" | "right" => vim_extend_char_right,
 
         "w" => extend_next_word_start,
         "b" => extend_prev_word_start,

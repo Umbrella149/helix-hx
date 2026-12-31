@@ -28,7 +28,9 @@ use helix_stdx::rope;
 use helix_view::theme::Style;
 pub use markdown::Markdown;
 pub use menu::Menu;
-pub use picker::{Column as PickerColumn, FileLocation, Picker};
+pub use picker::{
+    format_picker_title, Column as PickerColumn, FileLocation, Picker, PickerFilterToggle,
+};
 pub use popup::Popup;
 pub use prompt::{Prompt, PromptEvent};
 pub use select::Select;
@@ -225,50 +227,123 @@ fn get_excluded_types() -> ignore::types::Types {
 #[derive(Debug)]
 pub struct FilePickerData {
     root: PathBuf,
+    root_label: &'static str,
     directory_style: Style,
+    file_picker_config: helix_view::editor::FilePickerConfig,
+    show_hidden: std::sync::atomic::AtomicBool,
+    show_ignored: std::sync::atomic::AtomicBool,
 }
 type FilePicker = Picker<PathBuf, FilePickerData>;
 
-pub fn file_picker(editor: &Editor, root: PathBuf) -> FilePicker {
+fn spawn_file_walk(
+    root: PathBuf,
+    file_picker_config: &helix_view::editor::FilePickerConfig,
+    show_hidden: bool,
+    show_ignored: bool,
+    injector: picker::Injector<PathBuf, FilePickerData>,
+) {
     use ignore::WalkBuilder;
-    use std::time::Instant;
 
-    let config = editor.config();
-    let data = FilePickerData {
-        root: root.clone(),
-        directory_style: editor.theme.get("ui.text.directory"),
-    };
-
-    let now = Instant::now();
-
-    let dedup_symlinks = config.file_picker.deduplicate_links;
+    let dedup_symlinks = file_picker_config.deduplicate_links;
     let absolute_root = root.canonicalize().unwrap_or_else(|_| root.clone());
 
     let mut walk_builder = WalkBuilder::new(&root);
-
-    let mut files = walk_builder
-        .hidden(config.file_picker.hidden)
-        .parents(config.file_picker.parents)
-        .ignore(config.file_picker.ignore)
-        .follow_links(config.file_picker.follow_symlinks)
-        .git_ignore(config.file_picker.git_ignore)
-        .git_global(config.file_picker.git_global)
-        .git_exclude(config.file_picker.git_exclude)
+    walk_builder
+        .hidden(!show_hidden)
+        .parents(if show_ignored {
+            false
+        } else {
+            file_picker_config.parents
+        })
+        .ignore(if show_ignored {
+            false
+        } else {
+            file_picker_config.ignore
+        })
+        .follow_links(file_picker_config.follow_symlinks)
+        .git_ignore(if show_ignored {
+            false
+        } else {
+            file_picker_config.git_ignore
+        })
+        .git_global(if show_ignored {
+            false
+        } else {
+            file_picker_config.git_global
+        })
+        .git_exclude(if show_ignored {
+            false
+        } else {
+            file_picker_config.git_exclude
+        })
         .sort_by_file_name(|name1, name2| name1.cmp(name2))
-        .max_depth(config.file_picker.max_depth)
+        .max_depth(file_picker_config.max_depth)
         .filter_entry(move |entry| filter_picker_entry(entry, &absolute_root, dedup_symlinks))
-        .add_custom_ignore_filename(helix_loader::config_dir().join("ignore"))
-        .add_custom_ignore_filename(".helix/ignore")
-        .types(get_excluded_types())
-        .build()
-        .filter_map(|entry| {
-            let entry = entry.ok()?;
-            if !entry.path().is_file() {
-                return None;
+        .types(get_excluded_types());
+
+    if !show_ignored {
+        walk_builder
+            .add_custom_ignore_filename(helix_loader::config_dir().join("ignore"))
+            .add_custom_ignore_filename(".helix/ignore");
+    }
+
+    let mut files = walk_builder.build().filter_map(|entry| {
+        let entry = entry.ok()?;
+        if !entry.path().is_file() {
+            return None;
+        }
+        Some(entry.into_path())
+    });
+
+    let timeout = std::time::Instant::now() + std::time::Duration::from_millis(30);
+    let mut hit_timeout = false;
+    for file in &mut files {
+        if injector.push(file).is_err() {
+            break;
+        }
+        if std::time::Instant::now() >= timeout {
+            hit_timeout = true;
+            break;
+        }
+    }
+    if hit_timeout {
+        std::thread::spawn(move || {
+            for file in files {
+                if injector.push(file).is_err() {
+                    break;
+                }
             }
-            Some(entry.into_path())
         });
-    log::debug!("file_picker init {:?}", Instant::now().duration_since(now));
+    }
+}
+
+pub fn file_picker(editor: &Editor, root: PathBuf) -> FilePicker {
+    file_picker_with_label(editor, root, "Dir")
+}
+
+pub fn file_picker_with_label(
+    editor: &Editor,
+    root: PathBuf,
+    root_label: &'static str,
+) -> FilePicker {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::time::Instant;
+
+    let config = editor.config();
+    let initial_show_hidden = !config.file_picker.hidden;
+    let initial_show_ignored = false;
+    let file_picker_config = config.file_picker.clone();
+
+    let data = FilePickerData {
+        root: root.clone(),
+        root_label,
+        directory_style: editor.theme.get("ui.text.directory"),
+        file_picker_config: file_picker_config.clone(),
+        show_hidden: AtomicBool::new(initial_show_hidden),
+        show_ignored: AtomicBool::new(initial_show_ignored),
+    };
+
+    let now = Instant::now();
 
     let columns = [PickerColumn::new(
         "path",
@@ -299,29 +374,48 @@ pub fn file_picker(editor: &Editor, root: PathBuf) -> FilePicker {
             cx.editor.set_error(err);
         }
     })
-    .with_preview(|_editor, path| Some((path.as_path().into(), None)));
-    let injector = picker.injector();
-    let timeout = std::time::Instant::now() + std::time::Duration::from_millis(30);
-
-    let mut hit_timeout = false;
-    for file in &mut files {
-        if injector.push(file).is_err() {
-            break;
-        }
-        if std::time::Instant::now() >= timeout {
-            hit_timeout = true;
-            break;
-        }
-    }
-    if hit_timeout {
-        std::thread::spawn(move || {
-            for file in files {
-                if injector.push(file).is_err() {
-                    break;
-                }
+    .with_preview(|_editor, path| Some((path.as_path().into(), None)))
+    .with_title(|data, max_width| {
+        let prefix = format!("Files ({})", data.root_label);
+        format_picker_title(
+            &prefix,
+            &data.root,
+            data.show_hidden.load(Ordering::Relaxed),
+            data.show_ignored.load(Ordering::Relaxed),
+            max_width,
+        )
+    })
+    .with_filter_toggle(|picker, toggle, _cx| {
+        let data = picker.editor_data().clone();
+        match toggle {
+            PickerFilterToggle::Hidden => {
+                data.show_hidden.fetch_xor(true, Ordering::Relaxed);
             }
-        });
-    }
+            PickerFilterToggle::Ignored => {
+                data.show_ignored.fetch_xor(true, Ordering::Relaxed);
+            }
+        }
+        let show_hidden = data.show_hidden.load(Ordering::Relaxed);
+        let show_ignored = data.show_ignored.load(Ordering::Relaxed);
+        let injector = picker.restart_stream();
+        spawn_file_walk(
+            data.root.clone(),
+            &data.file_picker_config,
+            show_hidden,
+            show_ignored,
+            injector,
+        );
+    });
+
+    let injector = picker.injector();
+    spawn_file_walk(
+        root,
+        &file_picker_config,
+        initial_show_hidden,
+        initial_show_ignored,
+        injector,
+    );
+    log::debug!("file_picker init {:?}", Instant::now().duration_since(now));
     picker
 }
 
