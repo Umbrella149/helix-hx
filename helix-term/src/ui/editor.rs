@@ -1595,6 +1595,7 @@ impl Component for EditorView {
                     return EventResult::Consumed(None);
                 }
                 self.handle_non_key_input(&mut cx);
+                self.clear_completion(cx.editor);
                 cx.count = cx.editor.count;
                 commands::paste_bracketed_value(&mut cx, contents.clone());
                 cx.editor.count = None;
@@ -1673,13 +1674,22 @@ impl Component for EditorView {
                                         // User continued typing without confirming a ghost preview:
                                         // restore the pre-preview savepoint BEFORE applying the typed key
                                         // so LSP incremental sync stays consistent and no item is auto-accepted.
-                                        if let Some(CompleteAction::Selected { savepoint }) =
-                                            cx.editor.last_completion.take()
-                                        {
-                                            let (view, doc) = current!(cx.editor);
-                                            doc.restore(view, &savepoint, false);
-                                            cx.editor.last_completion =
-                                                Some(CompleteAction::Triggered);
+                                        // IMPORTANT: only `.take()` when `last_completion` is `Selected`;
+                                        // calling `.take()` unconditionally would wipe `Triggered` to `None`,
+                                        // causing subsequent `Ctrl-n` previews to skip saving a savepoint and
+                                        // desync LSP incremental sync on `Ctrl-y`!
+                                        if matches!(
+                                            cx.editor.last_completion,
+                                            Some(CompleteAction::Selected { .. })
+                                        ) {
+                                            if let Some(CompleteAction::Selected { savepoint }) =
+                                                cx.editor.last_completion.take()
+                                            {
+                                                let (view, doc) = current!(cx.editor);
+                                                doc.restore(view, &savepoint, false);
+                                                cx.editor.last_completion =
+                                                    Some(CompleteAction::Triggered);
+                                            }
                                         }
                                     }
                                 }

@@ -22,7 +22,7 @@
 | `helix-loader/src/lib.rs` | 配置/缓存/数据目录隔离至 `~/.config/helix-hx`、`~/.cache/helix-hx`、`~/.local/share/helix-hx` |
 | `helix-loader/src/config.rs` | 加载语言配置并自动合并 `~/.config/helix-hx/config.toml` 中的 `[lsp_overrides.<lang>]` |
 | `helix-view/src/theme.rs` | 静态嵌入 `catppuccin_mocha`（默认）、`catppuccin_frappe`、`tokyonight` 主题 |
-| `helix-view/src/editor.rs` | 内置默认配置（关闭 `auto_pairs`/`continue_comments`/行下 `inline_diagnostics`，开启 `rainbow_brackets`/相对行号/Bufferline），维护 `VisualKind`、`LastVimEdit` 与 `search_highlight_active` |
+| `helix-view/src/editor.rs` | 内置默认配置（关闭 `continue_comments`/行下 `inline_diagnostics`，开启 `auto_pairs`/`rainbow_brackets`/相对行号/Bufferline，补全延迟 `completion_timeout=50ms`、`completion_trigger_len=1`），维护 `VisualKind`、`LastVimEdit` 与 `search_highlight_active` |
 | `helix-view/src/tree.rs` | 分屏容器树及 `LayoutSnapshot` 序列化/重建能力（支撑会话分屏布局持久化） |
 | `helix-view/src/register.rs` | 剪贴板寄存器读写；无桌面剪贴板（headless/SSH）时自动降级到内存寄存器，不阻断编辑 |
 | `helix-term/build.rs` | 跳过上游动态 `.so` 语法构建（改由 `helix-loader` 静态嵌入） |

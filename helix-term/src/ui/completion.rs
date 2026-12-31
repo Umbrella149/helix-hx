@@ -172,7 +172,10 @@ impl Completion {
                     // (also without sending the transaction to the LS) *before any further transaction is applied*.
                     // Otherwise incremental sync breaks (since the state of the LS doesn't match the state the transaction
                     // is applied to).
-                    if matches!(editor.last_completion, Some(CompleteAction::Triggered)) {
+                    if !matches!(
+                        editor.last_completion,
+                        Some(CompleteAction::Selected { .. })
+                    ) {
                         editor.last_completion = Some(CompleteAction::Selected {
                             savepoint: doc.savepoint(view),
                         })
